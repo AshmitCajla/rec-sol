@@ -234,6 +234,18 @@ class RecruiterReview(Base):
     reviewer = relationship("User", back_populates="reviews")
 
 
+class ProctoringViolation(Base):
+    __tablename__ = "proctoring_violations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False)
+    type = Column(String(50), nullable=False)
+    details = Column(Text)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now())
+
+    candidate = relationship("Candidate", backref="violations")
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

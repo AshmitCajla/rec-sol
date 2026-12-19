@@ -60,6 +60,7 @@ function ReviewContent() {
   const [selectedCandidate, setSelectedCandidate] = useState<string | null>(null);
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [interview, setInterview] = useState<{ title: string; role: string; company: string } | null>(null);
+  const [violations, setViolations] = useState<Array<{ id: string; type: string; details: string | null; timestamp: string | null }>>([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState("");
 
@@ -84,9 +85,13 @@ function ReviewContent() {
   useEffect(() => {
     if (!selectedCandidate) return;
     setEvaluation(null);
+    setViolations([]);
     api.getEvaluation(selectedCandidate)
       .then(setEvaluation)
       .catch(() => setEvaluation(null));
+    api.getViolations(selectedCandidate)
+      .then(setViolations)
+      .catch(() => setViolations([]));
   }, [selectedCandidate]);
 
   const handleAddReview = async () => {
@@ -219,6 +224,34 @@ function ReviewContent() {
                     </div>
                   ))}
                 </div>
+
+                {violations.length > 0 && (
+                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-5">
+                    <div className="flex items-center gap-2 mb-3">
+                      <svg className="h-5 w-5 text-destructive" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
+                      </svg>
+                      <h3 className="font-semibold text-destructive">
+                        Proctoring Violations ({violations.length})
+                      </h3>
+                    </div>
+                    <div className="space-y-2">
+                      {violations.map((v) => (
+                        <div key={v.id} className="flex items-start gap-3 rounded-md bg-background/50 px-3 py-2 text-sm">
+                          <span className="inline-flex items-center rounded-md bg-destructive/10 text-destructive px-2 py-0.5 text-xs font-medium whitespace-nowrap">
+                            {v.type.replace(/_/g, " ")}
+                          </span>
+                          <span className="text-muted-foreground flex-1">{v.details || "No details"}</span>
+                          {v.timestamp && (
+                            <span className="text-xs text-muted-foreground whitespace-nowrap">
+                              {new Date(v.timestamp).toLocaleTimeString()}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="rounded-lg border bg-card p-5">
                   <h3 className="font-semibold mb-3">Recruiter Feedback</h3>

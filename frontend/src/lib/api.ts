@@ -133,6 +133,11 @@ export const api = {
 
   regenerateLink: (interviewId: string) =>
     request<{ share_link: string }>(`/api/interviews/${interviewId}/regenerate-link`, { method: "POST" }),
+
+  getViolations: (candidateId: string) =>
+    request<Array<{ id: string; type: string; details: string | null; timestamp: string | null }>>(
+      `/api/candidates/${candidateId}/violations`
+    ),
 };
 
 export function getWsUrl(candidateId: string): string {

@@ -4,6 +4,9 @@ import { useState, useEffect, useRef, Suspense } from "react";
 import { useParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { useVoiceInterview } from "@/hooks/useVoiceInterview";
+import { useProctoring } from "@/hooks/useProctoring";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface InterviewInfo {
   id: string;
@@ -13,7 +16,7 @@ interface InterviewInfo {
   time_budget_minutes: number;
 }
 
-type Phase = "loading" | "info" | "consent" | "registering" | "interview" | "completed" | "error";
+type Phase = "loading" | "info" | "consent" | "proctoring_setup" | "registering" | "interview" | "completed" | "error";
 
 export default function InterviewPage() {
   return (
@@ -36,9 +39,11 @@ function InterviewContent() {
   const [textInput, setTextInput] = useState("");
   const [useTextMode, setUseTextMode] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement>(null);
   const startedRef = useRef(false);
 
   const interview = useVoiceInterview(candidateId || "");
+  const proctoring = useProctoring(candidateId || "", API_URL);
 
   useEffect(() => {
     api.getInterviewByToken(token)
@@ -55,6 +60,12 @@ function InterviewContent() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [interview.messages]);
+
+  useEffect(() => {
+    if (cameraVideoRef.current && proctoring.cameraStream) {
+      cameraVideoRef.current.srcObject = proctoring.cameraStream;
+    }
+  }, [proctoring.cameraStream]);
 
   const handleRegister = async () => {
     if (!interviewInfo || !candidateName) return;
@@ -201,12 +212,98 @@ function InterviewContent() {
             Make sure you&apos;re in a quiet environment with a working microphone.
             The AI will ask you questions and you can respond by voice or text.
           </p>
+          <div className="rounded-md bg-amber-500/10 border border-amber-500/20 p-4 text-left">
+            <h4 className="font-medium text-amber-500 text-sm mb-2">Proctoring Requirements</h4>
+            <ul className="text-xs text-amber-400 space-y-1">
+              <li>Your <strong>camera must remain on</strong> throughout the interview.</li>
+              <li>You must share your <strong>entire screen</strong> (not just a window or tab).</li>
+              <li>Switching tabs, copying/pasting, and right-clicking are monitored.</li>
+              <li>All violations are recorded and visible to the hiring team.</li>
+            </ul>
+          </div>
           <button
-            onClick={handleRegister}
+            onClick={() => setPhase("proctoring_setup")}
             className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-11 px-8 text-sm font-medium transition-colors"
           >
-            Start Interview
+            Set Up Camera &amp; Screen Share
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === "proctoring_setup") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="max-w-lg w-full space-y-6">
+          <div className="text-center">
+            <div className="h-14 w-14 rounded-full bg-blue-500/10 flex items-center justify-center mx-auto mb-4">
+              <svg className="h-7 w-7 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+            </div>
+            <h2 className="text-xl font-bold">Proctoring Setup</h2>
+            <p className="text-muted-foreground text-sm mt-1">
+              Enable camera and share your entire screen to continue.
+            </p>
+          </div>
+
+          <div className="rounded-lg border bg-card p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className={`h-3 w-3 rounded-full ${proctoring.cameraReady ? "bg-green-500" : "bg-muted-foreground/30"}`} />
+              <span className="text-sm font-medium">Camera</span>
+              <span className="text-xs text-muted-foreground ml-auto">
+                {proctoring.cameraReady ? "Active" : "Not started"}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className={`h-3 w-3 rounded-full ${proctoring.screenShareReady ? "bg-green-500" : "bg-muted-foreground/30"}`} />
+              <span className="text-sm font-medium">Screen Share</span>
+              <span className="text-xs text-muted-foreground ml-auto">
+                {proctoring.screenShareReady ? "Sharing entire screen" : "Not started"}
+              </span>
+            </div>
+
+            {proctoring.cameraStream && (
+              <div className="rounded-md overflow-hidden bg-black aspect-video max-w-[280px] mx-auto">
+                <video
+                  ref={cameraVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover transform -scale-x-100"
+                />
+              </div>
+            )}
+
+            {proctoring.setupError && (
+              <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3">
+                <p className="text-sm text-destructive">{proctoring.setupError}</p>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-3">
+            {!proctoring.setupComplete ? (
+              <button
+                onClick={async () => {
+                  try {
+                    await proctoring.setup();
+                  } catch {}
+                }}
+                className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-11 px-8 text-sm font-medium transition-colors w-full"
+              >
+                {proctoring.setupError ? "Try Again" : "Enable Camera & Share Screen"}
+              </button>
+            ) : (
+              <button
+                onClick={handleRegister}
+                className="inline-flex items-center justify-center rounded-md bg-green-600 text-white hover:bg-green-700 h-11 px-8 text-sm font-medium transition-colors w-full"
+              >
+                Start Interview
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -249,6 +346,11 @@ function InterviewContent() {
           </div>
         </div>
         <div className="flex items-center gap-3">
+          {proctoring.violationCount > 0 && (
+            <span className="text-xs bg-destructive/10 text-destructive px-2 py-1 rounded-full font-medium">
+              {proctoring.violationCount} violation{proctoring.violationCount !== 1 ? "s" : ""}
+            </span>
+          )}
           <button
             onClick={() => setUseTextMode(!useTextMode)}
             className="text-xs text-muted-foreground hover:text-foreground transition-colors"
@@ -256,13 +358,41 @@ function InterviewContent() {
             {useTextMode ? "Switch to Voice" : "Switch to Text"}
           </button>
           <button
-            onClick={() => { interview.endInterview(); }}
+            onClick={() => { proctoring.cleanup(); interview.endInterview(); }}
             className="text-xs text-destructive hover:text-destructive/80 transition-colors"
           >
             End Interview
           </button>
         </div>
       </div>
+
+      {(!proctoring.cameraReady || !proctoring.screenShareReady) && (
+        <div className="bg-destructive/10 border-b border-destructive/20 px-6 py-2 flex items-center gap-2">
+          <svg className="h-4 w-4 text-destructive flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
+          </svg>
+          <span className="text-xs text-destructive font-medium">
+            {!proctoring.cameraReady && "Camera is off — this violation has been recorded. "}
+            {!proctoring.screenShareReady && "Screen sharing stopped — this violation has been recorded."}
+          </span>
+        </div>
+      )}
+
+      {proctoring.cameraStream && (
+        <div className="fixed bottom-24 right-4 z-50 rounded-lg overflow-hidden shadow-lg border border-border/40 bg-black" style={{ width: 160, height: 120 }}>
+          <video
+            ref={cameraVideoRef}
+            autoPlay
+            playsInline
+            muted
+            className="w-full h-full object-cover transform -scale-x-100"
+          />
+          <div className="absolute bottom-1 left-1 flex items-center gap-1">
+            <div className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+            <span className="text-[10px] text-white/80 font-medium">REC</span>
+          </div>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
         {interview.messages.map((msg, i) => (

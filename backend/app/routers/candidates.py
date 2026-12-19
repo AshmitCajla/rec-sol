@@ -8,10 +8,17 @@ from sqlalchemy.orm import selectinload
 from app.database import get_db
 from app.models import (
     Interview, Candidate, Conversation, Message, User,
-    CandidateStatus, ConversationState,
+    CandidateStatus, ConversationState, ProctoringViolation,
 )
+from pydantic import BaseModel
 from app.schemas import CandidateCreate, CandidateOut, ConversationOut, MessageOut
 from app.auth import get_current_user, hash_token
+
+
+class ViolationCreate(BaseModel):
+    type: str
+    timestamp: str | None = None
+    details: str | None = None
 
 router = APIRouter(prefix="/api", tags=["candidates"])
 
@@ -84,6 +91,47 @@ async def list_candidates(
         select(Candidate).where(Candidate.interview_id == interview_id).order_by(Candidate.created_at.desc())
     )
     return result.scalars().all()
+
+
+@router.post("/candidates/{candidate_id}/violations")
+async def log_violation(
+    candidate_id: uuid.UUID,
+    body: ViolationCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
+    if not result.scalar_one_or_none():
+        raise HTTPException(404, "Candidate not found")
+    violation = ProctoringViolation(
+        candidate_id=candidate_id,
+        type=body.type,
+        details=body.details,
+    )
+    db.add(violation)
+    return {"status": "violation_logged"}
+
+
+@router.get("/candidates/{candidate_id}/violations")
+async def get_violations(
+    candidate_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(ProctoringViolation)
+        .where(ProctoringViolation.candidate_id == candidate_id)
+        .order_by(ProctoringViolation.timestamp)
+    )
+    violations = result.scalars().all()
+    return [
+        {
+            "id": str(v.id),
+            "type": v.type,
+            "details": v.details,
+            "timestamp": v.timestamp.isoformat() if v.timestamp else None,
+        }
+        for v in violations
+    ]
 
 
 @router.get("/candidates/{candidate_id}/conversation", response_model=ConversationOut)
