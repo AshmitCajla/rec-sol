@@ -1,0 +1,39 @@
+import logging
+import base64
+import httpx
+from app.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+class TTSService:
+    def __init__(self):
+        self.settings = get_settings()
+
+    async def synthesize(self, text: str, language: str = "en") -> bytes | None:
+        if not self.settings.gnani_api_key:
+            logger.warning("Gnani API key not configured, TTS unavailable")
+            return None
+
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.post(
+                    self.settings.gnani_tts_url,
+                    headers={
+                        "Authorization": f"Bearer {self.settings.gnani_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={"text": text, "lang": language},
+                )
+                response.raise_for_status()
+                data = response.json()
+                audio_b64 = data.get("audio", data.get("audioContent", ""))
+                if audio_b64:
+                    return base64.b64decode(audio_b64)
+                return response.content
+        except Exception as e:
+            logger.error(f"Gnani TTS failed: {e}")
+            return None
+
+
+tts_service = TTSService()
