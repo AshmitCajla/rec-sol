@@ -69,7 +69,9 @@ export function useVoiceInterview(candidateId: string) {
           setState(data.state === "completed" ? "completed" : "listening");
 
           if (data.audio) {
-            playAudio(data.audio);
+            playAudio(data.audio, data.text);
+          } else if (data.text) {
+            speakWithBrowserTTS(data.text);
           }
           break;
 
@@ -188,7 +190,25 @@ export function useVoiceInterview(candidateId: string) {
     wsRef.current?.send(JSON.stringify({ type: "end_interview" }));
   }, []);
 
-  const playAudio = useCallback((base64Audio: string) => {
+  const speakWithBrowserTTS = useCallback((text: string) => {
+    if (typeof window === "undefined" || !window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+    utterance.volume = 1.0;
+    const voices = window.speechSynthesis.getVoices();
+    const preferred = voices.find(
+      (v) => v.lang.startsWith("en") && (v.name.includes("Google") || v.name.includes("Samantha") || v.name.includes("Daniel"))
+    ) || voices.find((v) => v.lang.startsWith("en"));
+    if (preferred) utterance.voice = preferred;
+    utterance.onstart = () => setAudioPlaying(true);
+    utterance.onend = () => setAudioPlaying(false);
+    utterance.onerror = () => setAudioPlaying(false);
+    window.speechSynthesis.speak(utterance);
+  }, []);
+
+  const playAudio = useCallback((base64Audio: string, text?: string) => {
     try {
       const binary = atob(base64Audio);
       const bytes = new Uint8Array(binary.length);
@@ -206,12 +226,15 @@ export function useVoiceInterview(candidateId: string) {
         setAudioPlaying(true);
         source.onended = () => setAudioPlaying(false);
         source.start(0);
+      }, () => {
+        if (text) speakWithBrowserTTS(text);
       });
     } catch (err) {
       console.error("Audio playback failed:", err);
-      setAudioPlaying(false);
+      if (text) speakWithBrowserTTS(text);
+      else setAudioPlaying(false);
     }
-  }, []);
+  }, [speakWithBrowserTTS]);
 
   const disconnect = useCallback(() => {
     wsRef.current?.close();
