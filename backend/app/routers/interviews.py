@@ -114,12 +114,25 @@ async def list_interviews(
     result = await db.execute(q)
     interviews = result.scalars().all()
 
+    if not interviews:
+        return []
+
+    interview_ids = [iv.id for iv in interviews]
+    counts_q = (
+        select(
+            Candidate.interview_id,
+            func.count().label("total"),
+            func.count().filter(Candidate.status == CandidateStatus.COMPLETED).label("completed"),
+        )
+        .where(Candidate.interview_id.in_(interview_ids))
+        .group_by(Candidate.interview_id)
+    )
+    counts_result = await db.execute(counts_q)
+    counts_map = {row.interview_id: (row.total, row.completed) for row in counts_result}
+
     out = []
     for iv in interviews:
-        candidates_q = select(func.count()).select_from(Candidate).where(Candidate.interview_id == iv.id)
-        completed_q = candidates_q.where(Candidate.status == CandidateStatus.COMPLETED)
-        total = (await db.execute(candidates_q)).scalar() or 0
-        completed = (await db.execute(completed_q)).scalar() or 0
+        total, completed = counts_map.get(iv.id, (0, 0))
         item = InterviewOut.model_validate(iv)
         item.candidate_count = total
         item.completed_count = completed

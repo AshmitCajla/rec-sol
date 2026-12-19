@@ -138,7 +138,8 @@ class InterviewEngine:
         await self._add_message(conv, MessageRole.INTERVIEWER, response, db)
 
         conv.state = ConversationState.LISTENING
-        conv.time_elapsed_seconds += 30
+        if candidate.started_at:
+            conv.time_elapsed_seconds = int((datetime.now(timezone.utc) - candidate.started_at).total_seconds())
 
         if self._should_end(conv, interview, time_remaining):
             return await self._wrap_up(conv, candidate, interview, db)

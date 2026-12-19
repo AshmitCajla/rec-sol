@@ -9,6 +9,13 @@ logger = logging.getLogger(__name__)
 class TTSService:
     def __init__(self):
         self.settings = get_settings()
+        self._client: httpx.AsyncClient | None = None
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=30)
+        return self._client
 
     async def synthesize(self, text: str, language: str = "en") -> bytes | None:
         if not self.settings.gnani_api_key:
@@ -16,21 +23,20 @@ class TTSService:
             return None
 
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.post(
-                    self.settings.gnani_tts_url,
-                    headers={
-                        "Authorization": f"Bearer {self.settings.gnani_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={"text": text, "lang": language},
-                )
-                response.raise_for_status()
-                data = response.json()
-                audio_b64 = data.get("audio", data.get("audioContent", ""))
-                if audio_b64:
-                    return base64.b64decode(audio_b64)
-                return response.content
+            response = await self.client.post(
+                self.settings.gnani_tts_url,
+                headers={
+                    "Authorization": f"Bearer {self.settings.gnani_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={"text": text, "lang": language},
+            )
+            response.raise_for_status()
+            data = response.json()
+            audio_b64 = data.get("audio", data.get("audioContent", ""))
+            if audio_b64:
+                return base64.b64decode(audio_b64)
+            return response.content
         except Exception as e:
             logger.error(f"Gnani TTS failed: {e}")
             return None

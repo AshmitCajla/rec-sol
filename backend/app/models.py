@@ -125,10 +125,10 @@ class Candidate(Base):
     __tablename__ = "candidates"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
-    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
     name = Column(String(255), nullable=False)
     email = Column(String(255))
-    status = Column(SAEnum(CandidateStatus), default=CandidateStatus.PENDING)
+    status = Column(SAEnum(CandidateStatus), default=CandidateStatus.PENDING, index=True)
     access_token_hash = Column(String(255), unique=True)
     attempts_used = Column(Integer, default=0)
     consent_given_at = Column(DateTime(timezone=True))
@@ -190,8 +190,8 @@ class Evaluation(Base):
     __tablename__ = "evaluations"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
-    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False)
-    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
     version = Column(Integer, default=1)
     overall_recommendation = Column(SAEnum(Recommendation))
     overall_score = Column(Float)
@@ -211,7 +211,7 @@ class EvaluationEvidence(Base):
     __tablename__ = "evaluation_evidence"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
-    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("evaluations.id"), nullable=False)
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("evaluations.id"), nullable=False, index=True)
     competency = Column(String(100), nullable=False)
     weight = Column(Float, nullable=False)
     score = Column(Integer, nullable=False)
@@ -243,7 +243,7 @@ class ProctoringViolation(Base):
     __tablename__ = "proctoring_violations"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
-    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
     type = Column(String(50), nullable=False)
     details = Column(Text)
     timestamp = Column(DateTime(timezone=True), server_default=func.now())

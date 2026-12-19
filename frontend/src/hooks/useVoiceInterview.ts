@@ -32,6 +32,13 @@ export function useVoiceInterview(candidateId: string) {
   const reconnectAttempts = useRef(0);
   const audioContextRef = useRef<AudioContext | null>(null);
 
+  const stateRef = useRef<InterviewState>("connecting");
+
+  const setStateAndRef = useCallback((s: InterviewState) => {
+    stateRef.current = s;
+    setState(s);
+  }, []);
+
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
 
@@ -39,7 +46,7 @@ export function useVoiceInterview(candidateId: string) {
     wsRef.current = ws;
 
     ws.onopen = () => {
-      setState("connected");
+      setStateAndRef("connected");
       reconnectAttempts.current = 0;
     };
 
@@ -48,7 +55,7 @@ export function useVoiceInterview(candidateId: string) {
 
       switch (data.type) {
         case "connected":
-          setState("connected");
+          setStateAndRef("connected");
           break;
 
         case "interviewer_message":
@@ -66,7 +73,7 @@ export function useVoiceInterview(candidateId: string) {
               },
             ];
           });
-          setState(data.state === "completed" ? "completed" : "listening");
+          setStateAndRef(data.state === "completed" ? "completed" : "listening");
 
           if (data.audio) {
             playAudio(data.audio, data.text);
@@ -94,26 +101,29 @@ export function useVoiceInterview(candidateId: string) {
           break;
 
         case "processing":
-          setState("processing");
+          setStateAndRef("processing");
           break;
 
         case "generating_evaluation":
-          setState("processing");
+          setStateAndRef("processing");
           break;
 
         case "interview_complete":
-          setState("completed");
+          setStateAndRef("completed");
           break;
 
         case "error":
           console.error("WS error:", data.message);
           break;
+
+        case "pong":
+          break;
       }
     };
 
     ws.onclose = () => {
-      if (state !== "completed") {
-        setState("disconnected");
+      if (stateRef.current !== "completed") {
+        setStateAndRef("disconnected");
         if (reconnectAttempts.current < 5) {
           reconnectAttempts.current++;
           setTimeout(connect, 2000 * reconnectAttempts.current);
@@ -121,13 +131,13 @@ export function useVoiceInterview(candidateId: string) {
       }
     };
 
-    ws.onerror = () => setState("error");
-  }, [candidateId, state]);
+    ws.onerror = () => setStateAndRef("error");
+  }, [candidateId, setStateAndRef, playAudio, speakWithBrowserTTS]);
 
   const startInterview = useCallback(() => {
     wsRef.current?.send(JSON.stringify({ type: "start_interview" }));
-    setState("interviewing");
-  }, []);
+    setStateAndRef("interviewing");
+  }, [setStateAndRef]);
 
   const startRecording = useCallback(async () => {
     try {
@@ -152,7 +162,7 @@ export function useVoiceInterview(candidateId: string) {
               turn_id: crypto.randomUUID(),
             })
           );
-          setState("processing");
+          setStateAndRef("processing");
         };
         reader.readAsDataURL(blob);
         stream.getTracks().forEach((t) => t.stop());
@@ -160,11 +170,11 @@ export function useVoiceInterview(candidateId: string) {
 
       mediaRecorder.start();
       setIsRecording(true);
-      setState("listening");
+      setStateAndRef("listening");
     } catch (err) {
       console.error("Mic access failed:", err);
     }
-  }, []);
+  }, [setStateAndRef]);
 
   const stopRecording = useCallback(() => {
     mediaRecorderRef.current?.stop();
@@ -183,8 +193,8 @@ export function useVoiceInterview(candidateId: string) {
       ...prev,
       { role: "candidate", content: text, timestamp: new Date().toISOString() },
     ]);
-    setState("processing");
-  }, []);
+    setStateAndRef("processing");
+  }, [setStateAndRef]);
 
   const endInterview = useCallback(() => {
     wsRef.current?.send(JSON.stringify({ type: "end_interview" }));
@@ -242,7 +252,13 @@ export function useVoiceInterview(candidateId: string) {
   }, []);
 
   useEffect(() => {
+    const interval = setInterval(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: "ping" }));
+      }
+    }, 30000);
     return () => {
+      clearInterval(interval);
       wsRef.current?.close();
       audioContextRef.current?.close();
     };

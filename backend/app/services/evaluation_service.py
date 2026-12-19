@@ -163,7 +163,7 @@ class EvaluationEngine:
             evaluation_id=evaluation.id,
             competency="overall",
             weight=1.0,
-            score=0,
+            score=1,
             evidence_quotes=[],
             expected_elements=[],
             missing_concepts=["Insufficient transcript for evaluation"],

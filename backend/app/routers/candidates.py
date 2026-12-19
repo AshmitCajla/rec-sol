@@ -81,6 +81,8 @@ async def list_candidates(
     interview_id: uuid.UUID,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    limit: int = 100,
+    offset: int = 0,
 ):
     iv_result = await db.execute(
         select(Interview).where(Interview.id == interview_id, Interview.org_id == user.org_id)
@@ -88,8 +90,13 @@ async def list_candidates(
     if not iv_result.scalar_one_or_none():
         raise HTTPException(404, "Interview not found")
 
+    limit = min(limit, 500)
     result = await db.execute(
-        select(Candidate).where(Candidate.interview_id == interview_id).order_by(Candidate.created_at.desc())
+        select(Candidate)
+        .where(Candidate.interview_id == interview_id)
+        .order_by(Candidate.created_at.desc())
+        .limit(limit)
+        .offset(offset)
     )
     return result.scalars().all()
 
@@ -215,6 +222,9 @@ async def bulk_upload_candidates(
     if not interview:
         raise HTTPException(404, "Interview not found")
 
+    if len(files) > 50:
+        raise HTTPException(400, "Maximum 50 files per upload")
+
     results = []
     for file in files:
         if not file.filename or not file.filename.lower().endswith(".pdf"):
@@ -223,6 +233,9 @@ async def bulk_upload_candidates(
 
         try:
             pdf_bytes = await file.read()
+            if len(pdf_bytes) > 5 * 1024 * 1024:
+                results.append({"filename": file.filename, "status": "error", "error": "File too large (max 5MB)"})
+                continue
             parsed = await parse_resume(pdf_bytes)
             resume_text = extract_text_from_pdf(pdf_bytes)
 
@@ -259,7 +272,6 @@ async def bulk_upload_candidates(
         except Exception as e:
             results.append({"filename": file.filename or "unknown", "status": "error", "error": str(e)})
 
-    await db.commit()
     return {"uploaded": len(results), "results": results}
 
 
@@ -292,7 +304,6 @@ async def add_candidate_manually(
     conversation = Conversation(candidate_id=candidate.id)
     db.add(conversation)
     await db.flush()
-    await db.commit()
 
     return {
         "candidate_id": str(candidate.id),

@@ -1,5 +1,7 @@
+import asyncio
 import json
 import logging
+import time
 import httpx
 from groq import AsyncGroq
 from pydantic import BaseModel, ValidationError
@@ -19,8 +21,11 @@ class LLMGateway:
     def __init__(self):
         self.settings = get_settings()
         self._groq_client = None
+        self._http_client: httpx.AsyncClient | None = None
         self._groq_healthy = True
         self._openrouter_healthy = True
+        self._groq_unhealthy_until = 0.0
+        self._openrouter_unhealthy_until = 0.0
 
     @property
     def groq_client(self):
@@ -28,8 +33,14 @@ class LLMGateway:
             self._groq_client = AsyncGroq(api_key=self.settings.groq_api_key)
         return self._groq_client
 
+    @property
+    def http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(timeout=30)
+        return self._http_client
+
     async def _call_groq(self, messages: list[dict], temperature: float = 0.7) -> LLMResponse:
-        if not self._groq_healthy or not self.groq_client:
+        if time.monotonic() < self._groq_unhealthy_until or not self.groq_client:
             raise Exception("Groq unavailable")
 
         try:
@@ -48,38 +59,39 @@ class LLMGateway:
         except Exception as e:
             logger.warning(f"Groq call failed: {e}")
             self._groq_healthy = False
+            self._groq_unhealthy_until = time.monotonic() + 30
             raise
 
     async def _call_openrouter(self, messages: list[dict], temperature: float = 0.7) -> LLMResponse:
-        if not self._openrouter_healthy or not self.settings.openrouter_api_key:
+        if time.monotonic() < self._openrouter_unhealthy_until or not self.settings.openrouter_api_key:
             raise Exception("OpenRouter unavailable")
 
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {self.settings.openrouter_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": self.settings.openrouter_model,
-                        "messages": messages,
-                        "temperature": temperature,
-                        "max_tokens": 2048,
-                    },
-                )
-                response.raise_for_status()
-                data = response.json()
-                self._openrouter_healthy = True
-                return LLMResponse(
-                    content=data["choices"][0]["message"]["content"],
-                    provider="openrouter",
-                    model=self.settings.openrouter_model,
-                )
+            response = await self.http_client.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self.settings.openrouter_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": self.settings.openrouter_model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": 2048,
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+            self._openrouter_healthy = True
+            return LLMResponse(
+                content=data["choices"][0]["message"]["content"],
+                provider="openrouter",
+                model=self.settings.openrouter_model,
+            )
         except Exception as e:
             logger.warning(f"OpenRouter call failed: {e}")
             self._openrouter_healthy = False
+            self._openrouter_unhealthy_until = time.monotonic() + 30
             raise
 
     async def call(self, messages: list[dict], temperature: float = 0.7) -> LLMResponse:

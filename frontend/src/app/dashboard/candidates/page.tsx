@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -34,6 +34,14 @@ interface CandidateRow {
 }
 
 export default function CandidatesPage() {
+  return (
+    <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-background"><div className="animate-pulse text-muted-foreground">Loading...</div></div>}>
+      <CandidatesContent />
+    </Suspense>
+  );
+}
+
+function CandidatesContent() {
   const searchParams = useSearchParams();
   const preselectedInterview = searchParams.get("interview") || "";
 
