@@ -15,11 +15,12 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 @router.post("/register", response_model=TokenResponse)
-async def register(body: UserCreate, org_name: str = "Default", db: AsyncSession = Depends(get_db)):
+async def register(body: UserCreate, db: AsyncSession = Depends(get_db)):
     existing = await db.execute(select(User).where(User.email == body.email))
     if existing.scalar_one_or_none():
         raise HTTPException(400, "Email already registered")
 
+    org_name = body.organization_name
     slug = org_name.lower().replace(" ", "-")
     org = Organization(name=org_name, slug=f"{slug}-{uuid.uuid4().hex[:8]}")
     db.add(org)

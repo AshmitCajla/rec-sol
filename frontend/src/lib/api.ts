@@ -59,9 +59,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 }
 
 export const api = {
-  register: (data: { email: string; name: string; password: string; role?: string }, orgName?: string) =>
+  register: (data: { email: string; name: string; password: string; organization_name?: string; role?: string }) =>
     request<{ access_token: string; refresh_token: string }>(
-      `/api/auth/register${orgName ? `?org_name=${encodeURIComponent(orgName)}` : ""}`,
+      `/api/auth/register`,
       { method: "POST", body: data }
     ),
 

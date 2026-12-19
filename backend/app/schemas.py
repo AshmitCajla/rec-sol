@@ -24,6 +24,7 @@ class UserCreate(BaseModel):
     email: str
     name: str
     password: str
+    organization_name: str = "Default"
     role: UserRole = UserRole.RECRUITER
 
 

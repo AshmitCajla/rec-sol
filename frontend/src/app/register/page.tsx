@@ -19,7 +19,7 @@ export default function RegisterPage() {
     setLoading(true);
     setError("");
     try {
-      const data = await api.register({ email, name, password }, orgName || "My Organization");
+      const data = await api.register({ email, name, password, organization_name: orgName || "My Organization" });
       localStorage.setItem("access_token", data.access_token);
       localStorage.setItem("refresh_token", data.refresh_token);
       router.push("/dashboard");

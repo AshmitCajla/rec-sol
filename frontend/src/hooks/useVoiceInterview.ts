@@ -69,14 +69,20 @@ export function useVoiceInterview(candidateId: string) {
 
         case "transcription":
           setCurrentTranscript(data.text);
-          setMessages((prev) => [
-            ...prev,
-            {
-              role: "candidate",
-              content: data.text,
-              timestamp: new Date().toISOString(),
-            },
-          ]);
+          setMessages((prev) => {
+            const lastMsg = prev[prev.length - 1];
+            if (lastMsg?.role === "candidate" && lastMsg.content === data.text) {
+              return prev;
+            }
+            return [
+              ...prev,
+              {
+                role: "candidate",
+                content: data.text,
+                timestamp: new Date().toISOString(),
+              },
+            ];
+          });
           break;
 
         case "processing":
