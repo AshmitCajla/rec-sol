@@ -36,6 +36,7 @@ function InterviewContent() {
   const [textInput, setTextInput] = useState("");
   const [useTextMode, setUseTextMode] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const startedRef = useRef(false);
 
   const interview = useVoiceInterview(candidateId || "");
 
@@ -79,7 +80,8 @@ function InterviewContent() {
   }, [phase, candidateId, interview]);
 
   useEffect(() => {
-    if (interview.state === "connected" && phase === "interview") {
+    if (interview.state === "connected" && phase === "interview" && !startedRef.current) {
+      startedRef.current = true;
       interview.startInterview();
     }
   }, [interview.state, phase]);

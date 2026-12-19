@@ -14,10 +14,10 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
 
     groq_api_key: str = ""
-    groq_model: str = "llama-3.1-70b-versatile"
+    groq_model: str = "qwen/qwen3.8-27b"
 
     openrouter_api_key: str = ""
-    openrouter_model: str = "meta-llama/llama-3.1-70b-instruct:free"
+    openrouter_model: str = "google/gemma-4-31b-it:free"
 
     gnani_api_key: str = ""
     gnani_stt_url: str = "https://asr.gnani.ai/v1/asr"

@@ -52,14 +52,20 @@ export function useVoiceInterview(candidateId: string) {
           break;
 
         case "interviewer_message":
-          setMessages((prev) => [
-            ...prev,
-            {
-              role: "interviewer",
-              content: data.text,
-              timestamp: new Date().toISOString(),
-            },
-          ]);
+          setMessages((prev) => {
+            const lastMsg = prev[prev.length - 1];
+            if (lastMsg?.role === "interviewer" && lastMsg.content === data.text) {
+              return prev;
+            }
+            return [
+              ...prev,
+              {
+                role: "interviewer",
+                content: data.text,
+                timestamp: new Date().toISOString(),
+              },
+            ];
+          });
           setState(data.state === "completed" ? "completed" : "listening");
 
           if (data.audio) {
