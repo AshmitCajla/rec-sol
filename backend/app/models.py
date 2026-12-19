@@ -136,6 +136,11 @@ class Candidate(Base):
     completed_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
+    resume_text = Column(Text)
+    resume_skills = Column(JSONB, default=list)
+    resume_experience = Column(JSONB, default=list)
+    invite_token_hash = Column(String(255), unique=True)
+
     interview = relationship("Interview", back_populates="candidates")
     conversation = relationship("Conversation", back_populates="candidate", uselist=False)
     evaluations = relationship("Evaluation", back_populates="candidate")

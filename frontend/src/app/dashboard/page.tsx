@@ -88,12 +88,20 @@ export default function DashboardPage() {
             <h1 className="text-2xl font-bold">Dashboard</h1>
             <p className="text-muted-foreground text-sm mt-1">Manage your technical screening interviews</p>
           </div>
-          <Link
-            href="/dashboard/create"
-            className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-6 text-sm font-medium transition-colors"
-          >
-            + New Interview
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link
+              href="/dashboard/candidates"
+              className="inline-flex items-center justify-center rounded-md border border-input hover:bg-muted h-10 px-6 text-sm font-medium transition-colors"
+            >
+              Manage Candidates
+            </Link>
+            <Link
+              href="/dashboard/create"
+              className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-6 text-sm font-medium transition-colors"
+            >
+              + New Interview
+            </Link>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">

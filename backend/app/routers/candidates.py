@@ -1,7 +1,7 @@
 import uuid
 import secrets
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -13,6 +13,7 @@ from app.models import (
 from pydantic import BaseModel
 from app.schemas import CandidateCreate, CandidateOut, ConversationOut, MessageOut
 from app.auth import get_current_user, hash_token
+from app.services.resume_service import parse_resume, extract_text_from_pdf
 
 
 class ViolationCreate(BaseModel):
@@ -167,4 +168,135 @@ async def get_interview_by_token(share_token: str, db: AsyncSession = Depends(ge
         "role": interview.role,
         "company": interview.company,
         "time_budget_minutes": interview.time_budget_minutes,
+    }
+
+
+@router.get("/candidates/by-invite/{invite_token}")
+async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(get_db)):
+    token_hash = hash_token(invite_token)
+    result = await db.execute(
+        select(Candidate).where(Candidate.invite_token_hash == token_hash)
+    )
+    candidate = result.scalar_one_or_none()
+    if not candidate:
+        raise HTTPException(404, "Invite not found")
+    if candidate.status != CandidateStatus.PENDING:
+        raise HTTPException(400, "Interview already started or completed")
+
+    interview_result = await db.execute(
+        select(Interview).where(Interview.id == candidate.interview_id)
+    )
+    interview = interview_result.scalar_one()
+
+    return {
+        "candidate_id": str(candidate.id),
+        "candidate_name": candidate.name,
+        "candidate_email": candidate.email or "",
+        "interview_id": str(interview.id),
+        "title": interview.title,
+        "role": interview.role,
+        "company": interview.company,
+        "time_budget_minutes": interview.time_budget_minutes,
+        "has_resume": bool(candidate.resume_text),
+    }
+
+
+@router.post("/interviews/{interview_id}/candidates/bulk")
+async def bulk_upload_candidates(
+    interview_id: uuid.UUID,
+    files: list[UploadFile] = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    iv_result = await db.execute(
+        select(Interview).where(Interview.id == interview_id, Interview.org_id == user.org_id)
+    )
+    interview = iv_result.scalar_one_or_none()
+    if not interview:
+        raise HTTPException(404, "Interview not found")
+
+    results = []
+    for file in files:
+        if not file.filename or not file.filename.lower().endswith(".pdf"):
+            results.append({"filename": file.filename or "unknown", "status": "error", "error": "Only PDF files accepted"})
+            continue
+
+        try:
+            pdf_bytes = await file.read()
+            parsed = await parse_resume(pdf_bytes)
+            resume_text = extract_text_from_pdf(pdf_bytes)
+
+            invite_token = secrets.token_urlsafe(32)
+            access_token = secrets.token_urlsafe(32)
+
+            candidate = Candidate(
+                interview_id=interview_id,
+                name=parsed.name,
+                email=parsed.email,
+                access_token_hash=hash_token(access_token),
+                invite_token_hash=hash_token(invite_token),
+                resume_text=resume_text,
+                resume_skills=parsed.skills,
+                resume_experience=[exp if isinstance(exp, dict) else exp.model_dump() for exp in parsed.experience],
+            )
+            db.add(candidate)
+            await db.flush()
+
+            conversation = Conversation(candidate_id=candidate.id)
+            db.add(conversation)
+            await db.flush()
+
+            results.append({
+                "filename": file.filename,
+                "status": "success",
+                "candidate_id": str(candidate.id),
+                "name": parsed.name,
+                "email": parsed.email,
+                "skills": parsed.skills,
+                "experience_years": parsed.years_of_experience,
+                "invite_link": f"/interview/invite/{invite_token}",
+            })
+        except Exception as e:
+            results.append({"filename": file.filename or "unknown", "status": "error", "error": str(e)})
+
+    await db.commit()
+    return {"uploaded": len(results), "results": results}
+
+
+@router.post("/interviews/{interview_id}/candidates/add")
+async def add_candidate_manually(
+    interview_id: uuid.UUID,
+    body: CandidateCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    iv_result = await db.execute(
+        select(Interview).where(Interview.id == interview_id, Interview.org_id == user.org_id)
+    )
+    if not iv_result.scalar_one_or_none():
+        raise HTTPException(404, "Interview not found")
+
+    invite_token = secrets.token_urlsafe(32)
+    access_token = secrets.token_urlsafe(32)
+
+    candidate = Candidate(
+        interview_id=interview_id,
+        name=body.name,
+        email=body.email,
+        access_token_hash=hash_token(access_token),
+        invite_token_hash=hash_token(invite_token),
+    )
+    db.add(candidate)
+    await db.flush()
+
+    conversation = Conversation(candidate_id=candidate.id)
+    db.add(conversation)
+    await db.flush()
+    await db.commit()
+
+    return {
+        "candidate_id": str(candidate.id),
+        "name": candidate.name,
+        "email": candidate.email,
+        "invite_link": f"/interview/invite/{invite_token}",
     }

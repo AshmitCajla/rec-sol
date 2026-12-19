@@ -138,6 +138,39 @@ export const api = {
     request<Array<{ id: string; type: string; details: string | null; timestamp: string | null }>>(
       `/api/candidates/${candidateId}/violations`
     ),
+
+  getCandidateByInvite: (inviteToken: string) =>
+    request<{
+      candidate_id: string; candidate_name: string; candidate_email: string;
+      interview_id: string; title: string; role: string; company: string;
+      time_budget_minutes: number; has_resume: boolean;
+    }>(`/api/candidates/by-invite/${inviteToken}`),
+
+  bulkUploadResumes: async (interviewId: string, files: File[]) => {
+    const token = typeof window !== "undefined" ? localStorage.getItem("access_token") : null;
+    const formData = new FormData();
+    files.forEach((f) => formData.append("files", f));
+    const res = await fetch(`${API_URL}/api/interviews/${interviewId}/candidates/bulk`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return res.json() as Promise<{
+      uploaded: number;
+      results: Array<{
+        filename: string; status: string; error?: string;
+        candidate_id?: string; name?: string; email?: string;
+        skills?: string[]; experience_years?: number; invite_link?: string;
+      }>;
+    }>;
+  },
+
+  addCandidateManually: (interviewId: string, data: { name: string; email?: string }) =>
+    request<{ candidate_id: string; name: string; email: string; invite_link: string }>(
+      `/api/interviews/${interviewId}/candidates/add`,
+      { method: "POST", body: data }
+    ),
 };
 
 export function getWsUrl(candidateId: string): string {

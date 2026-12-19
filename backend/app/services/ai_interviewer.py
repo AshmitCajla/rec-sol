@@ -28,6 +28,9 @@ INTERVIEW STATE:
 - Time elapsed: {elapsed}s / {total}s
 - Questions asked so far: {question_count}
 
+CANDIDATE BACKGROUND:
+{resume_context}
+
 RULES:
 1. Be professional, warm, and encouraging. Never be condescending.
 2. Ask ONE question at a time. Wait for the candidate's response.
@@ -39,6 +42,7 @@ RULES:
 8. Never hint at scores, evaluation, or how well they're doing.
 9. Use natural transitions between topics.
 10. When time is nearly up, wrap up gracefully.
+11. PERSONALIZE questions based on the candidate's resume — reference their specific projects, skills, and experience when asking questions. Verify resume claims through targeted questions.
 
 QUESTION BANK:
 {question_bank}
@@ -77,14 +81,27 @@ class InterviewEngine:
         candidate.status = CandidateStatus.IN_PROGRESS
         candidate.started_at = datetime.now(timezone.utc)
 
-        greeting = (
-            f"Hello {candidate.name}! I'm your AI interviewer today. "
-            f"We'll be discussing your experience and skills for the {interview.role} position"
-            f"{' at ' + interview.company if interview.company else ''}. "
-            f"This interview will take about {interview.time_budget_minutes} minutes. "
-            f"I'll ask you questions across several areas, and please feel free to think out loud. "
-            f"Let's start — {interview.question_bank[0]['question'] if interview.question_bank else 'Tell me about yourself and your relevant experience.'}"
-        )
+        first_question = interview.question_bank[0]['question'] if interview.question_bank else 'Tell me about yourself and your relevant experience.'
+
+        if candidate.resume_text and candidate.resume_skills:
+            top_skills = ", ".join(candidate.resume_skills[:3])
+            greeting = (
+                f"Hello {candidate.name}! I'm your AI interviewer today. "
+                f"I've had a chance to review your resume — I can see you have experience with {top_skills}, which is great. "
+                f"We'll be discussing your background and skills for the {interview.role} position"
+                f"{' at ' + interview.company if interview.company else ''}. "
+                f"This will take about {interview.time_budget_minutes} minutes. "
+                f"Let's start — {first_question}"
+            )
+        else:
+            greeting = (
+                f"Hello {candidate.name}! I'm your AI interviewer today. "
+                f"We'll be discussing your experience and skills for the {interview.role} position"
+                f"{' at ' + interview.company if interview.company else ''}. "
+                f"This interview will take about {interview.time_budget_minutes} minutes. "
+                f"I'll ask you questions across several areas, and please feel free to think out loud. "
+                f"Let's start — {first_question}"
+            )
 
         await self._add_message(conv, MessageRole.INTERVIEWER, greeting, db)
         conv.current_competency = interview.question_bank[0]["competency"] if interview.question_bank else "communication"
@@ -170,6 +187,17 @@ class InterviewEngine:
         tested = conv.competencies_tested or []
         untested = [c for c in weights.keys() if c not in tested]
 
+        resume_context = "No resume provided."
+        candidate = await self._get_candidate(conv.candidate_id, db)
+        if candidate.resume_text:
+            skills = ", ".join(candidate.resume_skills or [])
+            exp_lines = []
+            for exp in (candidate.resume_experience or [])[:3]:
+                if isinstance(exp, dict):
+                    exp_lines.append(f"- {exp.get('title', '')} at {exp.get('company', '')} ({exp.get('duration', '')})")
+            resume_context = f"Skills: {skills}\nExperience:\n" + "\n".join(exp_lines) if exp_lines else f"Skills: {skills}"
+            resume_context += f"\n\nFull resume excerpt:\n{candidate.resume_text[:1500]}"
+
         system_msg = INTERVIEWER_SYSTEM_PROMPT.format(
             role=interview.role,
             company=interview.company or "the company",
@@ -182,6 +210,7 @@ class InterviewEngine:
             total=interview.time_budget_minutes * 60,
             question_count=conv.last_sequence_number // 2,
             question_bank=json.dumps(interview.question_bank[:3], indent=2),
+            resume_context=resume_context,
         )
 
         context = ""

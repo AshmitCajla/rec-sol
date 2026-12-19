@@ -155,9 +155,16 @@ export function useProctoring(candidateId: string, apiUrl: string) {
   const setup = useCallback(async () => {
     try {
       setState((prev) => ({ ...prev, setupError: null }));
+      // Fullscreen MUST be called first — it requires user gesture context,
+      // which is lost after the async camera/screen permission dialogs.
+      try {
+        await document.documentElement.requestFullscreen();
+        setState((prev) => ({ ...prev, fullscreenActive: true }));
+      } catch {
+        // Some browsers block fullscreen; continue with camera/screen
+      }
       await startCamera();
       await startScreenShare();
-      await enterFullscreen();
       activeRef.current = true;
       setState((prev) => ({ ...prev, setupComplete: true }));
     } catch (err) {
@@ -170,7 +177,7 @@ export function useProctoring(candidateId: string, apiUrl: string) {
       setState((prev) => ({ ...prev, setupError: msg }));
       throw err;
     }
-  }, [startCamera, startScreenShare, enterFullscreen]);
+  }, [startCamera, startScreenShare]);
 
   const cleanup = useCallback(() => {
     activeRef.current = false;
