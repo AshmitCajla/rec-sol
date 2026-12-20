@@ -1,423 +1,429 @@
 "use client";
 
-import { useSessionRecorder } from "@/hooks/useSessionRecorder";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type CandidateEntry } from "@/lib/api";
-import { useVoiceInterview } from "@/hooks/useVoiceInterview";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Mic, MicOff, MonitorUp, Video as VideoIcon, VideoOff, RotateCcw, Keyboard, LogOut, Circle, Loader2, Pause,
+  CheckCircle2, ShieldCheck, Volume2,
+} from "lucide-react";
+import type { CandidateEntry, ConsentDisclosure } from "@/lib/api";
+import { useVoiceInterview, type Phase } from "@/hooks/useVoiceInterview";
 import { useProctoring } from "@/hooks/useProctoring";
+import { useSessionRecorder } from "@/hooks/useSessionRecorder";
 
-type Step = "consent" | "setup" | "interview";
-type Activity = "connecting" | "paused" | "recording" | "transcribing" | "thinking" | "speaking" | "waiting";
+type Step = "welcome" | "consent" | "setup" | "interview";
 
-// Listening -> Transcribing -> Thinking -> Speaking -> Waiting, as the candidate sees it.
-const ACTIVITY_LABEL: Record<Activity, string> = {
-  connecting: "Connecting…",
-  paused: "Paused",
-  recording: "Listening to you",
-  transcribing: "Transcribing your answer…",
-  thinking: "Thinking…",
-  speaking: "Speaking",
-  waiting: "Waiting for your answer",
+const PHASE_LABEL: Record<Phase, string> = {
+  waiting: "Connecting…", consent: "Consent", setup: "Getting ready", speaking: "Interviewer is speaking",
+  listening: "Listening. Answer whenever you're ready", hearing: "Hearing you…", transcribing: "Transcribing your answer…",
+  thinking: "Thinking…", paused: "Paused", completed: "Interview complete", withdrawn: "Interview ended",
+  declined: "Interview not started",
 };
 
-const BAR_HEIGHTS = [10, 18, 24, 16, 12];
-
-function Avatar({ activity }: { activity: Activity }) {
-  const speaking = activity === "speaking";
-  const thinking = activity === "thinking" || activity === "transcribing";
-  return (
-    <div className="flex flex-col items-center gap-3">
-      <div className={`relative h-20 w-20 rounded-full flex items-center justify-center transition-colors duration-500 ${
-        speaking ? "bg-blue-500 shadow-lg shadow-blue-500/30" : thinking ? "bg-purple-500 shadow-lg shadow-purple-500/30" : "bg-primary"
-      }`}>
-        {speaking && <span className="absolute inset-0 rounded-full bg-blue-500/30 animate-ping" />}
-        {thinking ? (
-          <div className="flex gap-1">
-            {[0, 150, 300].map((d) => <span key={d} className="h-2 w-2 rounded-full bg-white animate-bounce" style={{ animationDelay: `${d}ms` }} />)}
-          </div>
-        ) : speaking ? (
-          <div className="flex items-end gap-0.5 h-6">
-            {BAR_HEIGHTS.map((h, i) => (
-              <span key={i} className="w-1 rounded-full bg-white animate-pulse" style={{ height: h, animationDelay: `${i * 100}ms` }} />
-            ))}
-          </div>
-        ) : (
-          <span className="text-primary-foreground font-bold text-xl">AI</span>
-        )}
-      </div>
-      <span role="status" aria-live="polite" className={`text-xs font-medium ${activity === "recording" ? "text-destructive" : "text-muted-foreground"}`}>
-        {activity === "recording" && <span className="inline-block h-2 w-2 rounded-full bg-destructive mr-1.5 animate-pulse" />}
-        {ACTIVITY_LABEL[activity]}
-      </span>
-    </div>
-  );
+function cls(...c: Array<string | false | null | undefined>) {
+  return c.filter(Boolean).join(" ");
 }
 
-function Video({ stream, className }: { stream: MediaStream | null; className?: string }) {
+function Video({ stream, className, mirror = true }: { stream: MediaStream | null; className?: string; mirror?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     if (ref.current) ref.current.srcObject = stream;
   }, [stream]);
   if (!stream) return null;
-  return <video ref={ref} autoPlay playsInline muted className={`object-cover -scale-x-100 ${className || ""}`} />;
+  return <video ref={ref} autoPlay playsInline muted className={cls("object-cover", mirror && "-scale-x-100", className)} />;
 }
 
-function Check({ ok, label, hint }: { ok: boolean; label: string; hint: string }) {
+/** The AI interviewer: animated while speaking, pulsing while thinking, calm while listening. */
+function AiAvatar({ phase }: { phase: Phase }) {
+  const speaking = phase === "speaking" || phase === "consent";
+  const thinking = phase === "thinking" || phase === "transcribing";
+  const hearing = phase === "hearing";
   return (
-    <div className="flex items-center gap-3">
-      <span className={`h-5 w-5 rounded-full flex items-center justify-center text-xs ${ok ? "bg-green-500 text-white" : "bg-muted"}`}>{ok ? "✓" : ""}</span>
-      <span className="text-sm font-medium flex-1">{label}</span>
-      <span className={`text-xs ${ok ? "text-green-500" : "text-muted-foreground"}`}>{ok ? "Ready" : hint}</span>
-    </div>
-  );
-}
-
-// Speaker and microphone check before the interview. The microphone is optional: text answers always work.
-function SoundCheck() {
-  const [speaker, setSpeaker] = useState<"untested" | "playing" | "done">("untested");
-  const [mic, setMic] = useState<"untested" | "testing" | "ok" | "silent" | "blocked" | "missing">("untested");
-  const [level, setLevel] = useState(0);
-
-  const testSpeaker = () => {
-    if (!window.speechSynthesis) return setSpeaker("done");
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance("This is a sound check. If you can hear this, your speakers are working.");
-    u.onend = () => setSpeaker("done");
-    u.onerror = () => setSpeaker("done");
-    setSpeaker("playing");
-    window.speechSynthesis.speak(u);
-  };
-
-  const testMic = async () => {
-    setMic("testing");
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (e) {
-      return setMic(e instanceof DOMException && e.name === "NotFoundError" ? "missing" : "blocked");
-    }
-    const ctx = new AudioContext();
-    const analyser = ctx.createAnalyser();
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    const buf = new Uint8Array(analyser.fftSize);
-    let peak = 0;
-    const started = performance.now();
-    const tick = () => {
-      analyser.getByteTimeDomainData(buf);
-      const v = buf.reduce((m, x) => Math.max(m, Math.abs(x - 128)), 0) / 128;
-      peak = Math.max(peak, v);
-      setLevel(v);
-      if (performance.now() - started < 3000) return void requestAnimationFrame(tick);
-      stream.getTracks().forEach((t) => t.stop());
-      void ctx.close();
-      setLevel(0);
-      setMic(peak > 0.05 ? "ok" : "silent");
-    };
-    requestAnimationFrame(tick);
-  };
-
-  const micText = {
-    untested: "Optional", testing: "Say something…", ok: "Working", silent: "We heard nothing. Check your input device.",
-    blocked: "Blocked. Allow the microphone in site settings, or answer in text.", missing: "No microphone found. You can answer in text.",
-  }[mic];
-
-  return (
-    <div className="rounded-lg border bg-card p-5 space-y-3 text-sm">
-      <h2 className="font-semibold">Sound check</h2>
-      <div className="flex items-center gap-3">
-        <button onClick={testSpeaker} disabled={speaker === "playing"} className="h-8 px-3 rounded-md border text-xs hover:bg-muted disabled:opacity-50">
-          {speaker === "playing" ? "Playing…" : "Test speakers"}
-        </button>
-        <span className="text-xs text-muted-foreground">{speaker === "done" ? "Did you hear it? If not, check your volume. Questions are also shown as text." : "Questions are spoken and shown as text."}</span>
-      </div>
-      <div className="flex items-center gap-3">
-        <button onClick={testMic} disabled={mic === "testing"} className="h-8 px-3 rounded-md border text-xs hover:bg-muted disabled:opacity-50">Test microphone</button>
-        {mic === "testing" ? (
-          <div className="h-2 flex-1 rounded bg-muted overflow-hidden" aria-label="Microphone level">
-            <div className="h-full bg-green-500 transition-[width]" style={{ width: `${Math.min(100, level * 250)}%` }} />
+    <div className="relative flex items-center justify-center">
+      <div className={cls("absolute h-40 w-40 rounded-full transition-all duration-500",
+        speaking ? "bg-sky-400/25 scale-110 animate-pulse" : hearing ? "bg-emerald-400/20 scale-105" : "bg-transparent")} />
+      <div className={cls("relative h-28 w-28 rounded-full flex items-center justify-center shadow-xl transition-colors duration-500",
+        speaking ? "bg-sky-500" : thinking ? "bg-violet-500" : hearing ? "bg-emerald-500" : "bg-slate-700")}>
+        {thinking ? (
+          <div className="flex gap-1.5">
+            {[0, 150, 300].map((d) => <span key={d} className="h-2.5 w-2.5 rounded-full bg-white animate-bounce" style={{ animationDelay: `${d}ms` }} />)}
+          </div>
+        ) : speaking ? (
+          <div className="flex items-end gap-1 h-8" aria-hidden>
+            {[14, 26, 32, 22, 16].map((h, i) => (
+              <span key={i} className="w-1.5 rounded-full bg-white origin-bottom animate-[rs-eq_0.9s_ease-in-out_infinite]"
+                style={{ height: h, animationDelay: `${i * 120}ms` }} />
+            ))}
           </div>
         ) : (
-          <span className={`text-xs ${mic === "ok" ? "text-green-500" : mic === "untested" ? "text-muted-foreground" : "text-amber-500"}`}>{micText}</span>
+          <span className="text-white font-semibold text-2xl tracking-wide">AI</span>
         )}
       </div>
     </div>
   );
 }
 
-function Centered({ children }: { children: React.ReactNode }) {
-  return <div className="flex min-h-screen items-center justify-center bg-background px-4"><div className="max-w-lg w-full space-y-6">{children}</div></div>;
+function LevelMeter({ level, active }: { level: number; active: boolean }) {
+  const bars = 5;
+  const lit = Math.min(bars, Math.round(Math.sqrt(level) * 18));
+  return (
+    <div className="flex items-end gap-0.5 h-4" aria-hidden>
+      {Array.from({ length: bars }, (_, i) => (
+        <span key={i} className={cls("w-1 rounded-sm", active && i < lit ? "bg-emerald-400" : "bg-white/25")} style={{ height: 6 + i * 2.5 }} />
+      ))}
+    </div>
+  );
+}
+
+function StatusPill({ ok, icon, label }: { ok: boolean | null; icon: React.ReactNode; label: string }) {
+  return (
+    <span className={cls("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
+      ok === null ? "bg-white/10 text-white/60" : ok ? "bg-white/10 text-white" : "bg-amber-500/20 text-amber-200")}>
+      {icon}{label}
+    </span>
+  );
+}
+
+function Disclosure({ d }: { d: ConsentDisclosure }) {
+  return (
+    <dl className="grid gap-3 text-sm">
+      <div><dt className="font-medium">Who you are talking to</dt><dd className="text-muted-foreground">An AI interviewer. People on the hiring team review the interview and make every decision.</dd></div>
+      <div><dt className="font-medium">What is captured</dt><dd className="text-muted-foreground">
+        {d.recording_enabled ? `Recorded: ${d.recorded_streams.join(", ")}. ` : "Nothing is recorded as video. "}
+        Your spoken answers are transcribed to text.</dd></div>
+      <div><dt className="font-medium">Who can see it, and why</dt><dd className="text-muted-foreground">{d.access} {d.purpose}</dd></div>
+      <div><dt className="font-medium">How long it is kept</dt><dd className="text-muted-foreground">
+        Recordings are deleted automatically after {d.media_retention_days} days. Transcripts are kept for {d.transcript_retention_days} days.</dd></div>
+      <div><dt className="font-medium">Service providers</dt><dd className="text-muted-foreground">
+        {d.providers.length ? d.providers.map((p) => `${p.name} (${p.purpose})`).join("; ") : "No outside AI or speech providers are configured for this interview."}</dd></div>
+      <div><dt className="font-medium">Stopping</dt><dd className="text-muted-foreground">
+        You can decline now, or stop at any time by saying &ldquo;I want to end the interview&rdquo; or pressing Leave.
+        {d.on_withdrawal === "delete" ? " If you stop, the recording made so far is deleted." : ` If you stop, the recording made so far is kept for ${d.media_retention_days} days.`}
+        {" "}If you withdraw consent to recording, the recording is deleted and your answers are not evaluated.</dd></div>
+      {d.monitoring && <div><dt className="font-medium">Monitoring</dt><dd className="text-muted-foreground">
+        The page notes technical events such as leaving fullscreen or the camera stopping. They are not proof of anything, a person reviews them, and they never change your score.</dd></div>}
+      <p className="text-xs text-muted-foreground">Policy version {d.policy_version}</p>
+    </dl>
+  );
+}
+
+function EndScreen({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+      <div className="max-w-md text-center space-y-4">
+        <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" aria-hidden />
+        <h1 className="text-2xl font-semibold">{title}</h1>
+        <p className="text-muted-foreground">{body}</p>
+        <p className="text-xs text-muted-foreground">You can close this tab.</p>
+      </div>
+    </div>
+  );
 }
 
 export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
-  const [step, setStep] = useState<Step>("consent");
-  const [consentError, setConsentError] = useState<string | null>(null);
-  const [textMode, setTextMode] = useState(false);
+  const cid = entry.candidate_id;
+  const token = entry.session_token;
+  const voice = useVoiceInterview(cid, token);
+  const [rawStep, setStep] = useState<Step>(entry.consent_given ? "setup" : "welcome");
+  // Consent given (spoken or by button) moves the candidate on to device setup.
+  const step: Step = rawStep === "consent" && voice.consentGiven ? "setup" : rawStep;
+  const [typing, setTyping] = useState(false);
   const [draft, setDraft] = useState("");
-  const endRef = useRef<HTMLDivElement>(null);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const transcriptEnd = useRef<HTMLDivElement>(null);
 
-  const accommodated = !!entry.proctoring_accommodation;
-  const policy = entry.proctoring_policy;
-  const voice = useVoiceInterview(entry.candidate_id, entry.session_token);
-  const { sendSignals } = voice;
+  const { connect, loadHistory, sendSignals } = voice;
   const onSignals = useCallback((s: { camera: boolean; screen: boolean; fullscreen: boolean }) => sendSignals(s), [sendSignals]);
   const proctor = useProctoring({
-    candidateId: entry.candidate_id, token: entry.session_token, mode: entry.proctoring_mode, accommodated,
+    candidateId: cid, token, mode: entry.proctoring_mode, accommodated: !!entry.proctoring_accommodation,
     policy: entry.proctoring_policy, onSignals,
   });
-  const { monitor, stop } = proctor;
+  const ended = ["completed", "withdrawn", "declined"].includes(voice.phase);
   const recorder = useSessionRecorder({
-    candidateId: entry.candidate_id, token: entry.session_token,
-    active: step === "interview" && voice.phase !== "completed" && !!policy?.recorded?.length,
-    camera: proctor.camera, screen: proctor.screen, interviewerAudio: voice.interviewerAudio,
+    candidateId: cid, token, camera: proctor.camera, screen: proctor.screen,
+    // Never before consent, and never after the interview ends or the candidate withdraws.
+    active: step === "interview" && voice.consentGiven === true && !ended,
+    interviewerAudio: voice.interviewerAudio, mic: voice.micStream, serverOffset: voice.serverOffset,
   });
 
-  const inInterview = step === "interview";
-  const completed = voice.phase === "completed";
-
-  useEffect(() => (inInterview && !completed ? monitor() : undefined), [inInterview, completed, monitor]);
   useEffect(() => {
-    if (completed) stop();
-  }, [completed, stop]);
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [voice.messages]);
+    void loadHistory().catch(() => {});
+    connect();
+  }, [connect, loadHistory]);
 
-  const consent = async () => {
-    try {
-      await api.giveConsent(entry.candidate_id, entry.session_token);
-      setStep("setup");
-    } catch (e) {
-      setConsentError(e instanceof Error ? e.message : "Could not record consent");
-    }
-  };
+  useEffect(() => (step === "interview" && !ended ? proctor.monitor() : undefined), [step, ended, proctor.monitor]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (ended) proctor.stop();
+  }, [ended]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    transcriptEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [voice.messages.length, voice.live]);
+
+  useEffect(() => {
+    if (step !== "interview" || ended || voice.phase === "paused") return;
+    const t = setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [step, ended, voice.phase]);
 
   const begin = async () => {
-    setStep("interview");
-    await voice.loadHistory();
-    voice.connect();
+    await voice.startMic();
+    voice.startSession();
+    setStep("consent");
   };
 
-  if (step === "consent") {
-    return (
-      <Centered>
-        <div className="text-center">
-          <h1 className="text-2xl font-bold">{entry.title}</h1>
-          <p className="text-muted-foreground mt-1">{entry.role}{entry.company ? ` at ${entry.company}` : ""} · about {entry.time_budget_minutes} minutes</p>
-          <p className="mt-3">Hi <strong>{entry.candidate_name}</strong>.</p>
-        </div>
-        <div className="rounded-lg border bg-card p-5 space-y-3 text-sm">
-          <h2 className="font-semibold">Before you start</h2>
-          <ul className="space-y-2 text-muted-foreground list-disc pl-5">
-            <li>An <strong className="text-foreground">AI interviewer</strong> asks the questions. Your answers are transcribed and stored.</li>
-            {!!policy?.recorded?.length && <li>The interview is <strong className="text-foreground">recorded</strong>{proctor.needsCamera ? " (camera and audio" + (proctor.needsScreen ? ", plus your shared screen)" : ")") : " (audio)"} for the hiring team to review.</li>}
-            <li>An AI evaluation is produced from the transcript; <strong className="text-foreground">a person on the hiring team makes every decision</strong>.</li>
-            {proctor.needsCamera && <li>Your camera must be on{policy?.required.includes("camera") ? " and stay on" : ""}.</li>}
-            {proctor.needsScreen && <li>You will share your entire screen.</li>}
-            {policy && policy.monitored.length > 0 && (
-              <li>
-                This page notes when it is hidden, loses focus or leaves fullscreen{policy.required.length ? ", and when a required device stops" : ""}.
-                {" "}{policy.blocks_copy_paste_in_page ? "Copy and paste are blocked inside this page and attempts are logged." : "Copy and paste are allowed and logged."}
-                {" "}These are <strong className="text-foreground">signals for a person to review, not proof of anything</strong>, and they do not affect your score.
-              </li>
-            )}
-            {policy?.pauses_on_signal_loss && <li>If a required device stops, the interview pauses until you turn it back on. Nothing is lost, and paused time does not count against you (up to 10 minutes in total).</li>}
-            {accommodated && <li>An accommodation is on for you: camera and screen sharing are not required.</li>}
-          </ul>
-          {policy && (
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer text-foreground">What is sent, what is recorded, and what cannot be detected</summary>
-              <div className="mt-2 space-y-2">
-                <p className="font-medium text-foreground">Sent to the hiring team&apos;s system</p>
-                <ul className="list-disc pl-5 space-y-0.5">{policy.transmitted.map((t) => <li key={t}>{t}</li>)}</ul>
-                {!!policy.recorded?.length && <>
-                  <p className="font-medium text-foreground">Recorded</p>
-                  <ul className="list-disc pl-5 space-y-0.5">{policy.recorded.map((t) => <li key={t}>{t}</li>)}</ul>
-                </>}
-                {policy.not_recorded.length > 0 && <p className="font-medium text-foreground">Not recorded</p>}
-                <ul className="list-disc pl-5 space-y-0.5">{policy.not_recorded.map((t) => <li key={t}>{t}</li>)}</ul>
-                {policy.monitored.length > 0 && <>
-                  <p className="font-medium text-foreground">What a browser cannot see or block</p>
-                  <ul className="list-disc pl-5 space-y-0.5">{policy.cannot_detect.map((t) => <li key={t}>{t}</li>)}</ul>
-                </>}
-              </div>
-            </details>
-          )}
-          <p className="text-xs text-muted-foreground">Need an accommodation? Contact the recruiter who invited you before starting.</p>
-        </div>
-        {consentError && <p className="text-sm text-destructive text-center">{consentError}</p>}
-        <button onClick={consent} className="w-full h-11 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90">
-          I understand and consent
-        </button>
-      </Centered>
-    );
-  }
+  const startInterview = async () => {
+    if (!voice.micOn) await voice.startMic();
+    voice.startInterview();
+    setStep("interview");
+  };
 
-  if (step === "setup") {
-    return (
-      <Centered>
-        <div className="text-center">
-          <h2 className="text-xl font-bold">Device check</h2>
-          <p className="text-sm text-muted-foreground mt-1">{proctor.needsCamera || proctor.needsScreen ? "Turn on what this interview requires." : "Check your sound, then start."}</p>
-        </div>
-        <SoundCheck />
-        {(proctor.needsCamera || proctor.needsScreen) && <div className="rounded-lg border bg-card p-5 space-y-4">
-          {proctor.needsCamera && <Check ok={!!proctor.camera} label="Camera" hint="Required" />}
-          {proctor.needsScreen && <Check ok={!!proctor.screen} label="Entire screen share" hint="Required" />}
-          <Check ok={proctor.fullscreen || !!document.fullscreenElement} label="Fullscreen" hint="Recommended" />
-          {proctor.screenUnverified && (
-            <p className="text-xs text-amber-500">Your browser does not report whether the whole screen is shared. Please make sure you selected the entire screen.</p>
-          )}
-          <Video stream={proctor.camera} className="rounded-lg w-full max-w-[280px] mx-auto aspect-video bg-black" />
-          {proctor.setupError && <p className="text-sm text-destructive">{proctor.setupError}</p>}
-        </div>}
-        {!proctor.ready && (proctor.needsCamera || proctor.needsScreen) ? (
-          <button onClick={proctor.setup} className="w-full h-11 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90">
-            {proctor.setupError ? "Try again" : "Turn on devices"}
-          </button>
-        ) : (
-          <button onClick={begin} className="w-full h-11 rounded-md bg-green-600 text-white text-sm font-medium hover:bg-green-700">
-            Start interview
-          </button>
-        )}
-      </Centered>
-    );
-  }
-
-  if (voice.connection === "replaced") {
-    return <Centered><p className="text-center">This interview was opened in another window. Continue there, or refresh to continue here.</p></Centered>;
-  }
-
-  if (completed) {
-    return (
-      <Centered>
-        <div className="text-center space-y-3">
-          <div className="h-14 w-14 rounded-full bg-green-500/10 text-green-500 flex items-center justify-center mx-auto text-2xl">✓</div>
-          <h2 className="text-xl font-bold">Interview complete</h2>
-          <p className="text-muted-foreground">Thank you, {entry.candidate_name}. The hiring team will review your interview and contact you about next steps.</p>
-        </div>
-      </Centered>
-    );
-  }
-
-  const useText = textMode || !voice.voice.stt || !!voice.voiceProblem;
-  const working = voice.phase === "transcribing" || voice.phase === "thinking";
-  const busy = working || voice.phase === "paused" || voice.connection !== "connected";
-  const activity: Activity = voice.connection !== "connected" ? "connecting"
-    : voice.phase === "paused" ? "paused"
-    : voice.isRecording ? "recording"
-    : voice.phase === "transcribing" ? "transcribing"
-    : voice.phase === "thinking" ? "thinking"
-    : voice.audioPlaying ? "speaking" : "waiting";
-  const lastQuestion = [...voice.messages].reverse().find((m) => m.role === "interviewer");
-
-  const submitText = () => {
-    if (!draft.trim() || busy) return;
-    voice.sendTextAnswer(draft.trim());
+  const submitTyped = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim()) return;
+    voice.sendTextAnswer(draft);
     setDraft("");
   };
 
-  return (
-    <div className="flex flex-col h-screen bg-background">
-      {voice.phase === "paused" && (
-        <div role="alert" className="bg-amber-500 text-black px-6 py-3 flex items-center justify-between gap-4 text-sm">
-          <span>
-            <strong>Interview paused.</strong>{" "}
-            {voice.missingSignals.length
-              ? `Your ${voice.missingSignals.map((m) => (m === "screen" ? "screen share" : m)).join(" and ")} stopped, and this interview requires it. Turn it back on to continue.`
-              : "Reconnecting…"}
-            {" "}Your answers are saved, the clock is stopped, and this is not treated as misconduct.
-          </span>
-          {voice.missingSignals.length > 0 && <button onClick={proctor.restore} className="rounded bg-black/80 text-white px-3 py-1">Turn back on</button>}
+  const questions = useMemo(() => voice.messages.filter((m) => m.role === "interviewer" && m.kind === "question").length,
+    [voice.messages]);
+  const disclosure = voice.disclosure ?? entry.consent_disclosure ?? null;
+
+  if (voice.connection === "replaced") {
+    return <EndScreen title="Opened in another tab" body="This interview is now running in another tab or device. Close this one to avoid confusion." />;
+  }
+  if (voice.phase === "completed") {
+    return <EndScreen title="Thank you" body="Your interview is complete. The hiring team will review it and contact you about next steps." />;
+  }
+  if (voice.phase === "declined") {
+    return <EndScreen title="No problem" body="You chose not to take part, so the interview did not start and nothing was recorded. The hiring team has been told, so you don't need to do anything else." />;
+  }
+  if (voice.phase === "withdrawn") {
+    return <EndScreen title="Interview ended"
+      body={voice.termination === "consent_withdrawn"
+        ? "You withdrew your consent. The interview has stopped, the recording has been deleted and your answers will not be evaluated."
+        : "You ended the interview. The hiring team has been told. You don't need to do anything else."} />;
+  }
+
+  // ---- Welcome ----
+  if (step === "welcome") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background px-4">
+        <div className="max-w-lg w-full space-y-6">
+          <div className="space-y-1">
+            <p className="text-sm text-muted-foreground">{entry.company}</p>
+            <h1 className="text-2xl font-semibold">{entry.title}</h1>
+            <p className="text-muted-foreground">Hello {entry.candidate_name}. This is a spoken interview of about {entry.time_budget_minutes} minutes with an AI interviewer.</p>
+          </div>
+          <ul className="rounded-xl border bg-card p-5 space-y-2 text-sm text-muted-foreground">
+            <li>The interviewer speaks, then listens. Just answer out loud; there are no buttons to press.</li>
+            <li>You can ask it to repeat, explain a question, or give you a moment.</li>
+            <li>Before anything is recorded, it explains what is captured and asks for your consent.</li>
+            <li>You can stop at any time by saying so or pressing Leave.</li>
+          </ul>
+          <button onClick={begin} disabled={voice.connection !== "connected"}
+            className="w-full h-11 rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90 disabled:opacity-50">
+            {voice.connection === "connected" ? "Begin" : "Connecting…"}
+          </button>
+          <p className="text-xs text-muted-foreground">Your browser will ask to use the microphone so the interviewer can hear your reply. Nothing is recorded until you agree.</p>
+          {voice.notice && <p className="text-sm text-amber-600">{voice.notice}</p>}
         </div>
-      )}
-      {(voice.notice || proctor.lastEvent) && (
-        <div className="bg-muted px-6 py-2 text-center text-sm">{voice.notice || `Logged: ${proctor.lastEvent}`}</div>
-      )}
-      <header className="border-b px-6 py-3 flex items-center justify-between">
-        <span className="font-medium text-sm">{entry.title}</span>
-        <div className="flex items-center gap-3 text-xs">
-          {voice.connection !== "connected" && <span className="text-amber-500">{voice.connection === "reconnecting" ? "Reconnecting…" : "Connecting…"}</span>}
-          {recorder.recording && <span className="inline-flex items-center gap-1.5 text-red-400"><span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />Recording</span>}
-          {proctor.eventCount > 0 && <span className="text-muted-foreground">{proctor.eventCount} event{proctor.eventCount === 1 ? "" : "s"} logged</span>}
-          {voice.voice.stt && (
-            <button
-              onClick={() => { if (useText) { setTextMode(false); voice.clearVoiceProblem(); } else setTextMode(true); }}
-              disabled={voice.isRecording || working}
-              className="px-2 py-1 rounded hover:bg-muted disabled:opacity-50"
-            >{useText ? "Use voice" : "Use text"}</button>
-          )}
-          <button
-            onClick={() => window.confirm("End the interview now? You cannot resume afterwards.") && voice.endInterview()}
-            className="px-2 py-1 rounded text-destructive hover:bg-destructive/10"
-          >End interview</button>
+      </div>
+    );
+  }
+
+  // ---- Consent ----
+  if (step === "consent") {
+    return (
+      <div className="min-h-screen bg-background px-4 py-10">
+        <div className="max-w-2xl mx-auto space-y-6">
+          <div className="flex items-center gap-4">
+            <div className="scale-50 -m-8"><AiAvatar phase={voice.audioPlaying ? "speaking" : voice.phase === "hearing" ? "hearing" : "listening"} /></div>
+            <div>
+              <h1 className="text-xl font-semibold">Before we begin</h1>
+              <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
+                {voice.audioPlaying ? "The interviewer is reading this aloud." : voice.micOn && !voice.muted
+                  ? "Say yes to agree or no to decline, or ask a question." : "Use the buttons below to answer."}
+              </p>
+            </div>
+          </div>
+          <div className="rounded-xl border bg-card p-5">
+            {disclosure ? <Disclosure d={disclosure} /> : <p className="text-sm text-muted-foreground animate-pulse">Loading…</p>}
+          </div>
+          <div className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground flex gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden />
+            Nothing is being recorded yet. Your spoken reply to this question is transcribed only to note your decision. Silence is never taken as agreement.
+          </div>
+          {voice.messages.filter((m) => m.kind === "consent_question" || m.kind === "consent_unclear").slice(-1).map((m) => (
+            <p key={m.id} className="text-sm rounded-lg border p-3">{m.content}</p>
+          ))}
+          <div className="flex flex-wrap gap-3">
+            <button onClick={() => voice.consentDecision("granted")} className="h-11 px-5 rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90">I agree</button>
+            <button onClick={() => voice.consentDecision("declined")} className="h-11 px-5 rounded-lg border font-medium hover:bg-muted">I do not agree</button>
+            <button onClick={voice.replayQuestion} className="h-11 px-4 rounded-lg text-sm text-muted-foreground hover:bg-muted inline-flex items-center gap-2"><RotateCcw className="h-4 w-4" />Read it again</button>
+          </div>
+          <form onSubmit={submitTyped} className="flex gap-2">
+            <label htmlFor="consent-q" className="sr-only">Ask a question about this</label>
+            <input id="consent-q" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Or type a question or reply…"
+              className="flex-1 h-10 rounded-lg border bg-background px-3 text-sm" />
+            <button className="h-10 px-4 rounded-lg border text-sm hover:bg-muted">Send</button>
+          </form>
+          {voice.notice && <p className="text-sm text-amber-600">{voice.notice}</p>}
+        </div>
+      </div>
+    );
+  }
+
+  // ---- Device setup ----
+  if (step === "setup") {
+    return (
+      <div className="min-h-screen bg-background px-4 py-10">
+        <div className="max-w-2xl mx-auto space-y-6">
+          <h1 className="text-xl font-semibold">Get ready</h1>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="aspect-video rounded-xl bg-slate-900 overflow-hidden flex items-center justify-center">
+              {proctor.camera ? <Video stream={proctor.camera} className="h-full w-full" /> :
+                <span className="text-white/60 text-sm">{proctor.needsCamera ? "Camera off" : "Camera not needed"}</span>}
+            </div>
+            <div className="rounded-xl border bg-card p-4 space-y-3 text-sm">
+              <div className="flex items-center justify-between"><span className="inline-flex items-center gap-2"><Mic className="h-4 w-4" />Microphone</span>
+                <span className="inline-flex items-center gap-2 bg-slate-900 rounded px-2 py-1"><LevelMeter level={voice.level} active={voice.micOn} />
+                  <span className="text-xs text-white/80">{voice.micOn ? "On" : "Off"}</span></span></div>
+              {proctor.needsCamera && <div className="flex justify-between"><span className="inline-flex items-center gap-2"><VideoIcon className="h-4 w-4" />Camera</span><span className={proctor.camera ? "text-emerald-600" : "text-muted-foreground"}>{proctor.camera ? "Ready" : "Required"}</span></div>}
+              {proctor.needsScreen && <div className="flex justify-between"><span className="inline-flex items-center gap-2"><MonitorUp className="h-4 w-4" />Screen share</span><span className={proctor.screen ? "text-emerald-600" : "text-muted-foreground"}>{proctor.screen ? (proctor.screenUnverified ? "Shared (surface not reported)" : "Ready") : "Required"}</span></div>}
+              <p className="text-xs text-muted-foreground">Say something: the bars should move. {proctor.needsScreen && "Share your entire screen. Some browsers do not report what was shared; that is noted, not held against you."}</p>
+            </div>
+          </div>
+          {proctor.setupError && <p className="text-sm text-destructive">{proctor.setupError}</p>}
+          {voice.voiceProblem && <p className="text-sm text-amber-600">{voice.voiceProblem}</p>}
+          <div className="flex flex-wrap gap-3">
+            {!proctor.ready && <button onClick={proctor.setup} className="h-11 px-5 rounded-lg border font-medium hover:bg-muted">Turn on {[proctor.needsCamera && "camera", proctor.needsScreen && "screen share"].filter(Boolean).join(" and ")}</button>}
+            {!voice.micOn && <button onClick={() => voice.startMic()} className="h-11 px-5 rounded-lg border font-medium hover:bg-muted">Turn on microphone</button>}
+            <button onClick={startInterview} disabled={!proctor.ready}
+              className="h-11 px-5 rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90 disabled:opacity-50">Start interview</button>
+          </div>
+          <p className="text-xs text-muted-foreground">Recording starts when you press Start interview{recorder.recording ? "" : ""}. A red REC badge shows whenever it is running.</p>
+        </div>
+      </div>
+    );
+  }
+
+  // ---- Interview ----
+  const mins = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const micActive = voice.micOn && !voice.muted;
+  return (
+    <div className="h-screen flex flex-col bg-slate-950 text-white">
+      <header className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+        <div className="min-w-0">
+          <p className="text-sm font-medium truncate">{entry.title}</p>
+          <p className="text-xs text-white/50">{questions ? `Question ${questions}` : "Starting"} · {mins(elapsed)} of about {entry.time_budget_minutes}:00</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {recorder.recording && <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-xs font-semibold" aria-label="Recording"><Circle className="h-2 w-2 fill-current" />REC</span>}
+          {recorder.failedChunks > 0 && <span className="text-xs text-amber-300">Some recording uploads failed</span>}
+          <StatusPill ok={micActive} icon={micActive ? <Mic className="h-3 w-3" /> : <MicOff className="h-3 w-3" />} label={micActive ? "Mic on" : voice.muted ? "Muted" : "Mic off"} />
+          {proctor.needsCamera && <StatusPill ok={!!proctor.camera} icon={proctor.camera ? <VideoIcon className="h-3 w-3" /> : <VideoOff className="h-3 w-3" />} label={proctor.camera ? "Camera" : "Camera off"} />}
+          {proctor.needsScreen && <StatusPill ok={!!proctor.screen} icon={<MonitorUp className="h-3 w-3" />} label={proctor.screen ? "Sharing" : "Not sharing"} />}
+          <span className={cls("text-xs", voice.connection === "connected" ? "text-white/40" : "text-amber-300")}>{voice.connection === "connected" ? "" : voice.connection === "reconnecting" ? "Reconnecting…" : voice.connection}</span>
         </div>
       </header>
 
-      <div className="flex-1 flex overflow-hidden">
-        <aside className="w-72 shrink-0 border-r flex flex-col items-center p-6 gap-6">
-          <Avatar activity={activity} />
-          <p className="text-sm text-center leading-relaxed line-clamp-[8]">{lastQuestion?.content || "Connecting to your interviewer…"}</p>
-          {lastQuestion && (
-            <div className="flex gap-2">
-              {voice.audioPlaying ? (
-                <button onClick={voice.stopSpeaking} className="h-8 px-3 rounded-md border text-xs hover:bg-muted">Stop audio</button>
-              ) : (
-                <button onClick={voice.replayQuestion} disabled={voice.isRecording || working} className="h-8 px-3 rounded-md border text-xs hover:bg-muted disabled:opacity-50">Repeat question</button>
-              )}
+      <div className="flex-1 min-h-0 grid lg:grid-cols-[1fr_380px]">
+        <main className="relative flex flex-col items-center justify-center gap-6 p-6">
+          <div className="relative w-full max-w-3xl aspect-video rounded-2xl bg-gradient-to-b from-slate-800 to-slate-900 flex flex-col items-center justify-center gap-6 overflow-hidden">
+            <AiAvatar phase={voice.phase} />
+            <p role="status" aria-live="polite" className="text-sm text-white/80 inline-flex items-center gap-2">
+              {(voice.phase === "thinking" || voice.phase === "transcribing") && <Loader2 className="h-4 w-4 animate-spin" />}
+              {voice.phase === "speaking" && <Volume2 className="h-4 w-4" />}
+              {voice.phase === "listening" && !micActive ? "Your turn. Type your answer below." : PHASE_LABEL[voice.phase]}
+            </p>
+            {voice.live && <p className="max-w-xl px-4 text-center text-white/70 italic">&ldquo;{voice.live}&rdquo;</p>}
+            <div className="absolute bottom-3 right-3 w-40 sm:w-52 aspect-video rounded-xl overflow-hidden bg-slate-700 ring-1 ring-white/20">
+              {proctor.camera ? <Video stream={proctor.camera} className="h-full w-full" /> :
+                <div className="h-full w-full flex items-center justify-center text-xs text-white/60">{entry.candidate_name}</div>}
+              <div className="absolute bottom-1.5 left-1.5 rounded bg-black/50 px-1.5 py-0.5"><LevelMeter level={voice.level} active={micActive} /></div>
+            </div>
+          </div>
+
+          {voice.phase === "paused" && (
+            <div className="absolute inset-0 bg-slate-950/85 flex items-center justify-center p-6">
+              <div className="max-w-sm text-center space-y-3">
+                <Pause className="mx-auto h-10 w-10" aria-hidden />
+                <h2 className="text-lg font-semibold">Interview paused</h2>
+                <p className="text-sm text-white/70">{voice.missingSignals.length
+                  ? `Turn your ${voice.missingSignals.join(" and ")} back on to continue. The clock is stopped.`
+                  : "Take your time. Say \u201cI'm ready\u201d when you want to continue."}</p>
+                {voice.missingSignals.length > 0 && <button onClick={proctor.restore} className="h-10 px-4 rounded-lg bg-white text-slate-900 text-sm font-medium">Turn back on</button>}
+              </div>
             </div>
           )}
-          <div className="mt-auto relative">
-            <Video stream={proctor.camera} className="rounded-xl w-44 h-32 bg-black" />
-            {proctor.camera && <span className="absolute top-2 left-2 text-[10px] bg-black/60 text-white rounded px-1.5">Camera on · not recorded</span>}
-          </div>
-        </aside>
 
-        <main className="flex-1 flex flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3" aria-live="polite" aria-label="Interview transcript">
-            {voice.messages.map((m, i) => (
-              <div key={i} className={`flex ${m.role === "candidate" ? "justify-end" : "justify-start"}`}>
-                <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm ${m.role === "candidate" ? "bg-primary text-primary-foreground" : "bg-muted"}`}>
-                  {m.content}
-                </div>
-              </div>
-            ))}
-            <div ref={endRef} />
-          </div>
-          <div className="border-t px-6 py-4">
-            {useText ? (
-              <div className="flex gap-2">
-                <textarea
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitText(); } }}
-                  rows={2}
-                  maxLength={8000}
-                  placeholder={busy ? "Please wait…" : "Type your answer (Enter to send, Shift+Enter for a new line)"}
-                  className="flex-1 resize-none rounded-lg border bg-background px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-                <button onClick={submitText} disabled={busy || !draft.trim()} className="px-5 rounded-lg bg-primary text-primary-foreground text-sm disabled:opacity-50">Send</button>
-              </div>
-            ) : (
-              <div className="flex items-center justify-center gap-4">
-                <button
-                  onClick={voice.isRecording ? voice.stopRecording : voice.startRecording}
-                  disabled={busy && !voice.isRecording}
-                  aria-pressed={voice.isRecording}
-                  className={`h-14 w-14 rounded-full text-white text-xs font-medium disabled:opacity-50 ${voice.isRecording ? "bg-destructive animate-pulse" : "bg-primary"}`}
-                >{voice.isRecording ? "Stop" : "Speak"}</button>
-                <span className="text-xs text-muted-foreground">
-                  {voice.isRecording ? "Recording. Click Stop when you finish."
-                    : working ? ACTIVITY_LABEL[activity]
-                    : voice.audioPlaying ? "You can click Speak to interrupt and answer."
-                    : "Click Speak and answer out loud."}
-                </span>
-              </div>
-            )}
-            {voice.voiceProblem && voice.voice.stt && <p className="text-[11px] text-amber-600 mt-2">Voice input stopped working, so you can type your answer. Your interview is saved. Click “Use voice” to try again.</p>}
-            {!voice.voice.stt && <p className="text-[11px] text-muted-foreground mt-2">Voice answers are not available on this server, so answers are typed. Questions are read aloud by your browser.</p>}
-          </div>
+          {(voice.notice || proctor.lastEvent || voice.voiceProblem) && (
+            <div className="text-sm text-amber-200 text-center max-w-xl space-y-1" role="alert">
+              {voice.notice && <p>{voice.notice}</p>}
+              {voice.voiceProblem && voice.voiceProblem !== voice.notice && <p>{voice.voiceProblem}</p>}
+              {proctor.lastEvent && <p className="text-white/50 text-xs">Noted: {proctor.lastEvent}</p>}
+            </div>
+          )}
+
+          <nav className="flex items-center gap-3" aria-label="Interview controls">
+            <button onClick={() => (voice.micOn ? voice.setMute(!voice.muted) : voice.startMic())} aria-pressed={voice.muted}
+              className={cls("h-12 w-12 rounded-full flex items-center justify-center", micActive ? "bg-white/10 hover:bg-white/20" : "bg-red-600 hover:bg-red-500")}
+              aria-label={micActive ? "Mute microphone" : "Turn microphone on"} title={micActive ? "Mute" : "Unmute"}>
+              {micActive ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
+            </button>
+            <button onClick={voice.replayQuestion} className="h-12 w-12 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center" aria-label="Hear the question again" title="Hear again">
+              <RotateCcw className="h-5 w-5" />
+            </button>
+            <button onClick={() => setTyping((t) => !t)} aria-pressed={typing} className={cls("h-12 w-12 rounded-full flex items-center justify-center", typing ? "bg-white text-slate-900" : "bg-white/10 hover:bg-white/20")} aria-label="Type an answer" title="Type">
+              <Keyboard className="h-5 w-5" />
+            </button>
+            <button onClick={() => setConfirmLeave(true)} className="h-12 px-5 rounded-full bg-red-600 hover:bg-red-500 inline-flex items-center gap-2 font-medium">
+              <LogOut className="h-4 w-4" />Leave
+            </button>
+          </nav>
+
+          {(typing || !voice.micOn || voice.voiceProblem) && (
+            <form onSubmit={submitTyped} className="w-full max-w-2xl flex gap-2">
+              <label htmlFor="typed" className="sr-only">Your answer</label>
+              <textarea id="typed" value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) submitTyped(e); }}
+                placeholder="Type your answer and press Enter" className="flex-1 rounded-lg bg-white/10 border border-white/20 px-3 py-2 text-sm placeholder:text-white/40 resize-none" />
+              <button className="px-4 rounded-lg bg-white text-slate-900 text-sm font-medium disabled:opacity-50" disabled={!draft.trim() || voice.hasPendingTurn()}>Send</button>
+            </form>
+          )}
         </main>
+
+        <aside className="hidden lg:flex flex-col min-h-0 border-l border-white/10">
+          <h2 className="px-4 py-3 text-sm font-medium border-b border-white/10">Transcript</h2>
+          <ol className="flex-1 overflow-y-auto p-4 space-y-3 text-sm" aria-live="polite">
+            {voice.messages.filter((m) => !m.kind?.startsWith("consent")).map((m) => (
+              <li key={m.id} className={cls("rounded-lg px-3 py-2", m.role === "interviewer" ? "bg-white/5" : "bg-sky-500/15 ml-6", m.pending && "opacity-60")}>
+                <p className="text-[11px] uppercase tracking-wide text-white/40 mb-0.5">{m.role === "interviewer" ? "Interviewer (AI)" : "You"}</p>
+                <p className="text-white/90 whitespace-pre-wrap">{m.content}</p>
+              </li>
+            ))}
+            {voice.live && <li className="rounded-lg px-3 py-2 bg-sky-500/10 ml-6 italic text-white/60">{voice.live}</li>}
+            <div ref={transcriptEnd} />
+          </ol>
+          <p className="px-4 py-3 text-xs text-white/40 border-t border-white/10">If something you said was transcribed wrongly, just say or type the correction, for example &ldquo;Correction: I meant Postgres.&rdquo;</p>
+        </aside>
       </div>
+
+      {confirmLeave && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="leave-title">
+          <div className="max-w-md w-full rounded-2xl bg-white text-slate-900 p-6 space-y-4">
+            <h2 id="leave-title" className="text-lg font-semibold">End the interview?</h2>
+            <p className="text-sm text-slate-600">The interview stops now and can&apos;t be restarted from this link. The hiring team will be told.</p>
+            <div className="flex flex-col gap-2">
+              <button autoFocus onClick={() => setConfirmLeave(false)} className="h-10 rounded-lg bg-slate-900 text-white text-sm font-medium">Keep going</button>
+              <button onClick={() => { setConfirmLeave(false); voice.withdraw("candidate_requested_exit"); }} className="h-10 rounded-lg border text-sm font-medium hover:bg-slate-50">End interview</button>
+              <button onClick={() => { setConfirmLeave(false); voice.withdraw("consent_withdrawn"); }} className="h-10 rounded-lg text-sm text-red-600 hover:bg-red-50">End and withdraw consent (delete my recording)</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

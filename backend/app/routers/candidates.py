@@ -120,7 +120,8 @@ async def register_via_share_link(share_token: str, body: CandidateCreate, db: A
                                         stage="invited", invited_at=datetime.now(timezone.utc))
     advance_pre_start(await _conversation(db, candidate.id), ConversationState.WAITING)
     return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
-            "candidate_name": candidate.name, **_public_interview(interview)}
+            "candidate_name": candidate.name, **_public_interview(interview),
+            "consent_disclosure": await _disclosure_for(db, candidate, interview), "consent_given": False}
 
 
 async def _candidate_by_invite(db: AsyncSession, invite_token: str) -> tuple[Candidate, Interview]:
@@ -137,6 +138,9 @@ async def _candidate_by_invite(db: AsyncSession, invite_token: str) -> tuple[Can
         raise HTTPException(410, "This invitation has expired. Please ask the recruiter for a new link.")
     if candidate.status in (CandidateStatus.COMPLETED, CandidateStatus.EXPIRED):
         raise HTTPException(400, "This interview has already been completed")
+    if candidate.status == CandidateStatus.WITHDRAWN:
+        raise HTTPException(410, "This interview was ended at your request and cannot be restarted. "
+                                 "Please contact the recruiter if you would like another attempt.")
     if interview.status != InterviewStatus.ACTIVE:
         raise HTTPException(400, "Interview is not active")
     if interview.expires_at and interview.expires_at < datetime.now(timezone.utc):
@@ -157,20 +161,53 @@ async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(
 @router.post("/candidates/by-invite/{invite_token}/session", dependencies=[Depends(rate_limit("invite_session", 20))])
 async def start_invite_session(invite_token: str, db: AsyncSession = Depends(get_db)):
     candidate, interview = await _candidate_by_invite(db, invite_token)
-    advance_pre_start(await _conversation(db, candidate.id), ConversationState.WAITING)
+    conv = await _conversation(db, candidate.id)
+    if conv.state in (ConversationState.WITHDRAWN, ConversationState.DECLINED):
+        raise HTTPException(410, "This interview was ended at your request and cannot be restarted. "
+                                 "Please contact the recruiter if you would like another attempt.")
+    advance_pre_start(conv, ConversationState.WAITING)
     return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
             "candidate_name": candidate.name, "proctoring_accommodation": candidate.proctoring_accommodation,
             **_public_interview(interview),
-            "proctoring_policy": proctoring_policy(interview.proctoring_mode, candidate.proctoring_accommodation)}
+            "proctoring_policy": proctoring_policy(interview.proctoring_mode, candidate.proctoring_accommodation),
+            "consent_disclosure": await _disclosure_for(db, candidate, interview),
+            "consent_given": candidate.consent_given_at is not None and candidate.consent_withdrawn_at is None}
+
+
+async def _disclosure_for(db: AsyncSession, candidate: Candidate, interview: Interview) -> dict:
+    from app.models import Organization
+    from app.services.consent import disclosure
+    org = (await db.execute(select(Organization).where(Organization.id == interview.org_id))).scalar_one_or_none()
+    return disclosure(interview, candidate, org)
+
+
+class ConsentDecision(BaseModel):
+    decision: str = Field(default="granted", pattern="^(granted|declined)$")
+    method: str = Field(default="button", pattern="^(button|typed|verbal)$")
+    utterance: str | None = Field(default=None, max_length=1000)
 
 
 @router.post("/candidates/{candidate_id}/consent")
-async def give_consent(candidate: Candidate = Depends(get_current_candidate), db: AsyncSession = Depends(get_db)):
-    if candidate.consent_given_at is None:
-        candidate.consent_given_at = datetime.now(timezone.utc)
-    conv = (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate.id))).scalar_one()
-    advance_pre_start(conv, ConversationState.CONSENT)
-    return {"status": "consent_recorded"}
+async def give_consent(body: ConsentDecision | None = None, candidate: Candidate = Depends(get_current_candidate),
+                       db: AsyncSession = Depends(get_db)):
+    """Explicit consent decision (buttons or typed). Spoken consent arrives over the interview WebSocket.
+    Silence is never consent; declining ends the attempt without recording anything."""
+    from app.services.ai_interviewer import interview_engine
+    body = body or ConsentDecision()
+    await db.commit()  # release this request's snapshot before the engine locks the conversation
+    result = await interview_engine.record_consent_decision(candidate.id, body.decision, body.method, body.utterance)
+    if result.terminated:
+        return {"status": "consent_declined", "state": result.state, "message": result.text}
+    return {"status": "consent_recorded", "state": result.state}
+
+
+@router.get("/candidates/{candidate_id}/consent")
+async def consent_status(candidate: Candidate = Depends(get_current_candidate), db: AsyncSession = Depends(get_db)):
+    interview = (await db.execute(select(Interview).where(Interview.id == candidate.interview_id))).scalar_one()
+    return {"given_at": candidate.consent_given_at.isoformat() if candidate.consent_given_at else None,
+            "withdrawn_at": candidate.consent_withdrawn_at.isoformat() if candidate.consent_withdrawn_at else None,
+            "policy_version": candidate.consent_policy_version,
+            "disclosure": await _disclosure_for(db, candidate, interview)}
 
 
 @router.post("/candidates/{candidate_id}/violations")
@@ -196,9 +233,12 @@ async def get_own_conversation(candidate: Candidate = Depends(get_current_candid
     messages = (await db.execute(
         select(Message).where(Message.conversation_id == conv.id).order_by(Message.sequence_number)
     )).scalars().all()
+    from app.services.conversation_state import public_phase
     return {
-        "state": conv.state.value, "paused_reason": conv.paused_reason,
-        "messages": [{"role": m.role.value, "content": m.content, "kind": m.kind} for m in messages],
+        "state": conv.state.value, "phase": public_phase(conv.state), "paused_reason": conv.paused_reason,
+        "termination_reason": conv.termination_reason,
+        "messages": [{"role": m.role.value, "content": m.content, "kind": m.kind,
+                      "at": m.timestamp.isoformat() if m.timestamp else None} for m in messages],
     }
 
 

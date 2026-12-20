@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, auth } from "@/lib/api";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -20,9 +20,9 @@ export default function RegisterPage() {
     setError("");
     try {
       const data = await api.register({ email, name, password, organization_name: orgName || "My Organization" });
-      localStorage.setItem("access_token", data.access_token);
-      localStorage.setItem("refresh_token", data.refresh_token);
-      router.push("/dashboard");
+      auth.set(data.access_token);
+      const next = new URLSearchParams(window.location.search).get("next");
+      router.push(next && next.startsWith("/dashboard") ? next : "/dashboard");
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "Registration failed. Email may already be in use.");
     } finally {

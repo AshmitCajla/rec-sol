@@ -11,7 +11,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, update, or_, and_
 from app.config import get_settings
 from app.database import async_session
-from app.models import ResumeUpload, EmailMessage
+from app.models import ResumeUpload, EmailMessage, AuditLog
+from app.services.privacy import purge_expired
 from app.redis_client import get_redis
 from app.services.email_service import deliver
 from app.services.jobs import QUEUES, enqueue
@@ -67,6 +68,25 @@ async def recovery_sweep() -> dict:
     return counts
 
 
+async def scheduled_cleanup(redis) -> dict | None:
+    """Retention purge on a schedule (CLEANUP_INTERVAL_MINUTES): expired and abandoned recordings, orphaned
+    objects and expired personal data. A Redis lock keeps two replicas from running it at the same time."""
+    interval = max(1, get_settings().cleanup_interval_minutes) * 60
+    if redis is not None and not await redis.set("rs:lock:retention", "1", nx=True, ex=max(60, interval - 30)):
+        return None
+    try:
+        async with async_session() as db:
+            counts = await purge_expired(db)
+            db.add(AuditLog(action="retention_purge", target_type="system", meta={**counts.as_dict(),
+                                                                                  "trigger": "schedule"}))
+            await db.commit()
+        logger.info("retention cleanup: %s", counts.as_dict())
+        return counts.as_dict()
+    except Exception as e:  # never kill the worker; the next run retries
+        logger.error("retention cleanup failed: %s", type(e).__name__)
+        return None
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     get_settings().validate_runtime()
@@ -81,11 +101,16 @@ async def main() -> None:
     tasks: set[asyncio.Task] = set()
     keys = {v: k for k, v in QUEUES.items()}
     last_sweep = 0.0
+    last_cleanup = -1e9
+    cleanup_every = max(1, get_settings().cleanup_interval_minutes) * 60
     logger.info("jobs worker started")
     while not stop.is_set():
         if loop.time() - last_sweep > SWEEP_EVERY:
             last_sweep = loop.time()
             await recovery_sweep()
+        if loop.time() - last_cleanup > cleanup_every:
+            last_cleanup = loop.time()
+            await scheduled_cleanup(redis)
         # Only take work we have capacity for (backpressure on the worker side).
         ready = [QUEUES[q] for q, sem in sems.items() if not sem.locked()]
         if not ready:

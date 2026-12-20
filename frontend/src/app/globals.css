@@ -128,3 +128,10 @@
     @apply font-sans;
   }
 }
+@keyframes rs-eq {
+  0%, 100% { transform: scaleY(0.45); }
+  50% { transform: scaleY(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-\[rs-eq_0\.9s_ease-in-out_infinite\], .animate-pulse, .animate-bounce, .animate-ping { animation: none !important; }
+}

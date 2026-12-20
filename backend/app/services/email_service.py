@@ -53,6 +53,15 @@ def completion_email(recruiter_name: str, candidate_name: str, interview_title: 
             f"The evaluation is being prepared and will appear on the review page.\n\nReview: {{link}}\n")
 
 
+def withdrawal_email(recruiter_name: str, candidate_name: str, interview_title: str, reason: str) -> tuple[str, str]:
+    why = {"consent_declined": "declined the recording and processing consent, so the interview did not start",
+           "consent_withdrawn": "withdrew consent during the interview, so it was ended and the recording was deleted",
+           }.get(reason, "chose to end the interview before it finished")
+    return (f"Candidate withdrew: {candidate_name} ({interview_title})",
+            f"Hello {recruiter_name},\n\n{candidate_name} {why}. This was the candidate's own decision; "
+            f"please do not treat it as a negative signal on its own.\n\nDetails: {{link}}\n")
+
+
 async def recent_email_exists(db, candidate_id, kinds: tuple[str, ...]) -> bool:
     cutoff = func.now() - func.make_interval(0, 0, 0, 0, 0, 0, RESEND_COOLDOWN_SECONDS)
     return (await db.execute(select(func.count()).select_from(EmailMessage).where(
@@ -146,6 +155,31 @@ async def deliver(email_id: str) -> None:
         await db.commit()
 
 
+async def notify_withdrawal(candidate_id, reason: str) -> None:
+    """Tell the recruiter that a candidate voluntarily withdrew. Once per candidate."""
+    from app.models import Candidate, Interview, User
+    from app.services.jobs import enqueue
+    async with async_session() as db:
+        row = (await db.execute(
+            select(Candidate, Interview, User).join(Interview, Interview.id == Candidate.interview_id)
+            .join(User, User.id == Interview.created_by).where(Candidate.id == candidate_id))).first()
+        if row is None:
+            return
+        candidate, interview, recruiter = row
+        already = (await db.execute(select(func.count()).select_from(EmailMessage).where(
+            EmailMessage.candidate_id == candidate.id, EmailMessage.kind == "withdrawal_notice"))).scalar()
+        if already:
+            return
+        subject, body = withdrawal_email(recruiter.name, candidate.name, interview.title, reason)
+        link = f"{get_settings().app_base_url}/dashboard/candidates/{candidate.id}"
+        msg = queue_email(db, org_id=interview.org_id, candidate_id=candidate.id, kind="withdrawal_notice",
+                          to_email=recruiter.email, subject=subject, body=body, link=link)
+        await db.flush()
+        email_id = str(msg.id)
+        await db.commit()
+    await enqueue("email", email_id)
+
+
 async def notify_completion(candidate_id) -> None:
     """Tell the recruiter who created the interview that a candidate finished. Once per candidate."""
     from app.models import Candidate, Interview, User
@@ -162,7 +196,7 @@ async def notify_completion(candidate_id) -> None:
         if already:
             return
         subject, body = completion_email(recruiter.name, candidate.name, interview.title)
-        link = f"{get_settings().app_base_url}/dashboard/review?interview={interview.id}&candidate={candidate.id}"
+        link = f"{get_settings().app_base_url}/dashboard/candidates/{candidate.id}"
         msg = queue_email(db, org_id=interview.org_id, candidate_id=candidate.id, kind="completion_notice",
                           to_email=recruiter.email, subject=subject, body=body, link=link)
         await db.flush()

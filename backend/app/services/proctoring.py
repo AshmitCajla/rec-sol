@@ -45,7 +45,7 @@ def records_camera(accommodated: bool) -> bool:
 def _recorded(required: list[str], accommodated: bool) -> list[str]:
     if not get_settings().recording_enabled:
         return []
-    days = get_settings().retention_recording_days
+    days = get_settings().recording_retention_days
     return [
         "A recording of the whole interview: your microphone and the AI interviewer's voice",
         *(["Your camera video, for the whole interview"] if records_camera(accommodated) else []),

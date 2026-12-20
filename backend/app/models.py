@@ -24,6 +24,7 @@ class CandidateStatus(str, enum.Enum):
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
     EXPIRED = "expired"
+    WITHDRAWN = "withdrawn"  # left, declined consent, or withdrew consent; terminal for this attempt
 
 
 class ConversationState(str, enum.Enum):
@@ -32,6 +33,8 @@ class ConversationState(str, enum.Enum):
     INVITED = "invited"
     WAITING = "waiting"  # candidate opened their link; consent not yet given
     CONSENT = "consent"  # consent recorded; interview not started
+    SETUP = "setup"  # consented; camera/screen/fullscreen being set up
+    READY = "ready"  # required signals present; about to start
     ACTIVE = "active"
     SPEAKING = "speaking"  # interviewer turn delivered, being played to the candidate
     LISTENING = "listening"
@@ -40,6 +43,8 @@ class ConversationState(str, enum.Enum):
     RECONNECTING = "reconnecting"  # connection lost mid-interview
     COMPLETED = "completed"
     FAILED = "failed"
+    WITHDRAWN = "withdrawn"  # candidate ended the interview (terminal; reconnects never restart it)
+    DECLINED = "declined"  # candidate declined consent (terminal)
     ASKING = "asking"  # legacy, unused; kept so old rows still load
 
 
@@ -93,6 +98,8 @@ class User(Base):
     org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False)
     role = Column(SAEnum(UserRole), default=UserRole.RECRUITER)
     is_active = Column(Boolean, default=True)
+    # Bumped to revoke every access and refresh token issued to this user (logout everywhere, deactivation).
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     last_login_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -142,6 +149,9 @@ class Interview(Base):
     blueprint_approved_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
     # strict: camera + screen required | standard: camera required | off: no proctoring signals required
     proctoring_mode = Column(String(20), nullable=False, default="standard", server_default="standard")
+    # adaptive: core questions are tailored to the candidate (same competency, concepts and rubric) |
+    # standardized: core questions are spoken verbatim from the approved blueprint.
+    question_mode = Column(String(20), nullable=False, default="adaptive", server_default="adaptive")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     organization = relationship("Organization", back_populates="interviews")
@@ -193,6 +203,8 @@ class Candidate(Base):
     accommodation_notes = Column(Text)
     attempts_used = Column(Integer, default=0)
     consent_given_at = Column(DateTime(timezone=True))
+    consent_withdrawn_at = Column(DateTime(timezone=True))
+    consent_policy_version = Column(String(40))
     started_at = Column(DateTime(timezone=True))
     completed_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -248,6 +260,12 @@ class Conversation(Base):
     # Last 50 transitions: [{"from", "to", "at", "reason"}]
     state_log = Column(JSONB, nullable=False, default=list, server_default="[]")
     failure_reason = Column(String(300))
+    # Why a terminal state was reached: completed | time_budget_used | candidate_requested_exit |
+    # candidate_declined | consent_withdrawn | consent_declined | failed
+    termination_reason = Column(String(50))
+    terminated_at = Column(DateTime(timezone=True))
+    # Interviewer working memory: difficulty level, pending confirmation, break, asked questions, flags.
+    adaptive_state = Column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     candidate = relationship("Candidate", back_populates="conversation")
@@ -394,7 +412,71 @@ class RecordingChunk(Base):
     seq = Column(Integer, nullable=False)
     mime = Column(String(100), nullable=False)
     size = Column(Integer, nullable=False)
-    data = Column(LargeBinary, nullable=False)
+    # Legacy rows kept bytes in Postgres; new chunks live in private object storage under storage_key.
+    data = Column(LargeBinary)
+    storage_key = Column(String(300))
+    segment_id = Column(UUID(as_uuid=True), ForeignKey("recording_segments.id"), index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class RecordingSegment(Base):
+    """One continuous MediaRecorder run (camera+audio "session" or "screen"). Media expires at expires_at.
+
+    status: recording -> complete | partial (chunks missing or the browser stopped without finalising) |
+    deleted (media removed by retention, erasure or consent withdrawal; the row stays as an audit trace).
+    """
+    __tablename__ = "recording_segments"
+    __table_args__ = (UniqueConstraint("candidate_id", "kind", "segment", name="uq_recording_segment"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True)
+    kind = Column(String(16), nullable=False)
+    segment = Column(BigInteger, nullable=False)
+    mime = Column(String(100), nullable=False)
+    # Server-clock start of the recording (client start corrected by the measured clock offset).
+    started_at = Column(DateTime(timezone=True), nullable=False)
+    last_chunk_at = Column(DateTime(timezone=True))
+    ended_at = Column(DateTime(timezone=True))
+    status = Column(String(16), nullable=False, default="recording", server_default="recording", index=True)
+    chunks = Column(Integer, nullable=False, default=0, server_default="0")
+    bytes = Column(BigInteger, nullable=False, default=0, server_default="0")
+    retention_days = Column(Integer, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    deleted_at = Column(DateTime(timezone=True))
+    deletion_reason = Column(String(40))  # retention_expired | consent_withdrawn | candidate_withdrawn | erasure
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class ConsentRecord(Base):
+    """Append-only record of every consent decision (granted, declined, withdrawn)."""
+    __tablename__ = "consent_records"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
+    status = Column(String(20), nullable=False)  # granted | declined | withdrawn
+    method = Column(String(20), nullable=False)  # verbal | typed | button
+    policy_version = Column(String(40), nullable=False)
+    disclosure_sha256 = Column(String(64), nullable=False)
+    # What was disclosed (retention days, providers, recorded streams), so the record stands on its own.
+    disclosure = Column(JSONB, nullable=False, default=dict)
+    utterance = Column(Text)  # the candidate's words (verbal or typed), when applicable
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class TeamInvitation(Base):
+    """An admin invites a colleague into the organisation; the link sets their name and password."""
+    __tablename__ = "team_invitations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True)
+    email = Column(String(255), nullable=False)
+    role = Column(SAEnum(UserRole), nullable=False, default=UserRole.RECRUITER)
+    token_hash = Column(String(64), unique=True, nullable=False)
+    invited_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    accepted_at = Column(DateTime(timezone=True))
+    revoked_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 

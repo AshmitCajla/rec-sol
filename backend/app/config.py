@@ -2,6 +2,7 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
+MAX_RECORDING_RETENTION_DAYS = 10
 WEAK_SECRETS = {"", "change-me-in-production", "your-secret-key-change-in-production", "secret"}
 
 
@@ -33,11 +34,33 @@ class Settings(BaseSettings):
     retention_resume_days: int = 180
     retention_transcript_days: int = 365
     retention_proctoring_days: int = 90
-    retention_recording_days: int = 90
-    # Session recordings (camera + conversation audio, and the shared screen in strict mode), stored in Postgres.
+    # Session recording media (camera, screen, microphone + interviewer audio). STRICT: default 7 days, at most 10.
+    # Organisations may choose a shorter or equal period (1..RECORDING_RETENTION_DAYS) in settings; never longer.
+    recording_retention_days: int = 7
     recording_enabled: bool = True
     recording_max_chunk_bytes: int = 4 * 1024 * 1024
-    recording_max_candidate_mb: int = 150
+    recording_max_candidate_mb: int = 400
+    # What happens to media already captured when a candidate ends the interview early: delete | retain.
+    # Withdrawing consent to recording always deletes it. Disclosed in the consent text either way.
+    recording_on_withdrawal: str = "delete"
+    # A segment that receives no chunk for this long is closed as partial (browser crashed, tab closed).
+    recording_abandon_minutes: int = 30
+    # Private media storage: local (filesystem, development/single host) | s3 (any S3-compatible bucket).
+    media_storage_backend: str = "local"
+    media_local_dir: str = "var/media"
+    s3_bucket: str = ""
+    s3_region: str = ""
+    s3_endpoint_url: str = ""  # for R2/MinIO; empty for AWS
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_prefix: str = "recordings/"
+    # 32-byte key (base64) for AES-256-GCM encryption of every media chunk before it is stored. Required in
+    # production. Rotating it makes existing media unreadable (it expires within 10 days anyway).
+    media_encryption_key: str = ""
+    media_url_ttl_seconds: int = 300  # signed playback URLs
+    # In-process scheduler interval for retention/cleanup when the jobs worker runs (minutes).
+    cleanup_interval_minutes: int = 60
+    consent_policy_version: str = "2026-12-20.2"
 
     llm_provider: str = "live"  # live | mock (mock is refused in production)
     llm_mock_latency_ms: int = 0
@@ -70,6 +93,14 @@ class Settings(BaseSettings):
     gnani_stt_concurrency: int = 1
     gnani_tts_concurrency: int = 1
     gnani_timeout_seconds: float = 30
+    # rest: one request per finished answer (verified live 2026-12-20) | stream: wss://.../stt/v3/stream
+    # (implemented to the protocol of Gnani's official client; NOT verified against the live service).
+    gnani_stt_mode: str = "rest"
+    # rest: one WAV per turn (verified live) | sse: /api/v1/tts/sse chunks (implemented, not verified live).
+    gnani_tts_mode: str = "rest"
+    # Circuit breaker: after this many consecutive provider failures, skip the provider for the cool-down.
+    provider_breaker_failures: int = 3
+    provider_breaker_cooldown_seconds: int = 30
     gnani_queue_timeout_seconds: float = 20
 
     max_ws_sessions: int = 20000  # global when Redis is configured, otherwise per process
@@ -95,6 +126,10 @@ class Settings(BaseSettings):
     trusted_proxy_hops: int = 1  # proxies we run in front of the app; the client IP is that many entries from the right
 
     cors_origins: list[str] = ["http://localhost:3000"]
+    # Recruiter refresh tokens live in an httpOnly cookie. Cross-site deployments (frontend and API on different
+    # sites) need SameSite=None with Secure; same-site deployments should use lax.
+    refresh_cookie_samesite: str = "lax"
+    refresh_cookie_secure: bool = False
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 
@@ -105,6 +140,20 @@ class Settings(BaseSettings):
         for prefix in ("postgres://", "postgresql://"):
             if v.startswith(prefix):
                 return "postgresql+asyncpg://" + v[len(prefix):]
+        return v
+
+    @field_validator("recording_retention_days")
+    @classmethod
+    def _media_retention(cls, v: int) -> int:
+        if not 1 <= v <= MAX_RECORDING_RETENTION_DAYS:
+            raise ValueError(f"RECORDING_RETENTION_DAYS must be between 1 and {MAX_RECORDING_RETENTION_DAYS}")
+        return v
+
+    @field_validator("recording_on_withdrawal")
+    @classmethod
+    def _withdrawal_policy(cls, v: str) -> str:
+        if v not in ("delete", "retain"):
+            raise ValueError("RECORDING_ON_WITHDRAWAL must be delete or retain")
         return v
 
     @property
@@ -124,6 +173,10 @@ class Settings(BaseSettings):
                 # 'file' and 'console' never send anything; recruiters would believe invitations went out.
                 raise RuntimeError("Outside development/test set EMAIL_BACKEND=smtp and SMTP_HOST "
                                    "(or, for a demo, EMAIL_BACKEND=console with EMAIL_DISABLED_OK=true)")
+            if self.recording_enabled and self.media_storage_backend == "local" and not self.media_encryption_key:
+                raise RuntimeError("MEDIA_ENCRYPTION_KEY is required for local media storage outside development/test")
+            if self.media_storage_backend == "s3" and not self.s3_bucket:
+                raise RuntimeError("S3_BUCKET is required when MEDIA_STORAGE_BACKEND=s3")
             if self.app_base_url.startswith("http://localhost"):
                 raise RuntimeError("APP_BASE_URL must be the public frontend URL (it is used in invitation links)")
 

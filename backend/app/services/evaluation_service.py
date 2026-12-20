@@ -69,6 +69,11 @@ _ADDRESSED_TO_EVALUATOR = re.compile(
     re.I)
 
 
+NON_ANSWER_KINDS = {"request", "meta", "withdrawal"}
+NOT_REACHED_EARLY = ("Not reached: the interview ended early at the candidate's request. "
+                     "This is missing evidence, not a demonstrated lack of knowledge.")
+
+
 def addresses_evaluator(text: str) -> bool:
     return bool(_ADDRESSED_TO_EVALUATOR.search(text or ""))
 
@@ -210,7 +215,7 @@ def _rubric_lines(bp: dict) -> str:
     return ("\nAPPROVED RUBRIC:\n" + "\n".join(lines)) if lines else ""
 
 
-async def evaluate_transcript(turns: list[dict], bp: dict, role: str) -> dict:
+async def evaluate_transcript(turns: list[dict], bp: dict, role: str, ended_early: bool = False) -> dict:
     """The evaluator without the database: used by production and by the offline benchmark (benchmark/run.py).
 
     turns: [{role: candidate|interviewer, content, kind, competency, message_id?, sequence_number?}] in order.
@@ -227,8 +232,9 @@ async def evaluate_transcript(turns: list[dict], bp: dict, role: str) -> dict:
         if m["role"] == "candidate":
             if addresses_evaluator(content) and "candidate_text_contained_instructions" not in flags:
                 flags.append("candidate_text_contained_instructions")
-            if kind == "request":
-                lines.append(f"CANDIDATE (request): {content}")
+            if kind in NON_ANSWER_KINDS:
+                # Requests, meta remarks and the withdrawal itself are never evidence of skill.
+                lines.append(f"CANDIDATE ({kind}): {content}")
                 continue
             lines.append(f"CANDIDATE{tag}: {content}")
             if competency:
@@ -258,6 +264,11 @@ async def evaluate_transcript(turns: list[dict], bp: dict, role: str) -> dict:
         )
         provider, model = response.provider, response.model
     result = post_process(llm_result, weights, turns_by_comp, required_coverage, rubric_by_competency(bp))
+    if ended_early:
+        flags.append("interview_withdrawn_early")
+        for row in result["rows"]:
+            if row["status"] == "not_assessed":
+                row["explanation"] = NOT_REACHED_EARLY
     return {"llm": llm_result, "result": result, "flags": flags, "provider": provider, "model": model,
             "turns_by_competency": turns_by_comp}
 
@@ -279,7 +290,8 @@ class EvaluationEngine:
         turns = [{"role": "candidate" if m.role == MessageRole.CANDIDATE else "interviewer", "content": m.content,
                   "kind": m.kind, "competency": m.competency, "message_id": str(m.id),
                   "sequence_number": m.sequence_number} for m in messages]
-        out = await evaluate_transcript(turns, bp, role)
+        ended_early = conv.termination_reason in ("candidate_requested_exit", "candidate_declined")
+        out = await evaluate_transcript(turns, bp, role, ended_early=ended_early)
         llm_result, result, flags = out["llm"], out["result"], out["flags"]
         provider, model = out["provider"], out["model"]
 

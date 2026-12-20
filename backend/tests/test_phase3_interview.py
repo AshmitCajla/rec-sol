@@ -172,13 +172,14 @@ async def test_lifecycle_states_through_api(client):
     assert resumed.replayed and resumed.state == "speaking" and resumed.text.startswith("Welcome back.")
     await interview_engine.end(c)
     log = [e["to"] for e in (await _conv(cid))["state_log"]]
-    assert log == ["invited", "waiting", "consent", "active", "speaking", "listening", "processing", "speaking",
+    assert log == ["invited", "waiting", "consent", "ready", "active", "speaking", "listening", "processing", "speaking",
                    "reconnecting", "active", "speaking", "completed"]
 
 
 async def test_core_questions_identical_across_candidates(client, monkeypatch):
+    """Standardized mode: core questions verbatim. (Adaptive mode is covered in test_conversational.py.)"""
     hr = await register(client)
-    iv = await create_interview(client, hr)
+    iv = await create_interview(client, hr, question_mode="standardized")
     bank = iv["question_bank"]
     capture_llm(monkeypatch, reply="Interesting. What failure modes did you plan for?")
 

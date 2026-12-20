@@ -37,6 +37,21 @@ services:
         sync: false   # the Vercel frontend URL, e.g. https://rec-sol.vercel.app
       - key: CORS_ORIGINS
         sync: false   # JSON list, e.g. ["https://rec-sol.vercel.app"]
+      # Frontend (vercel.app) and API (onrender.com) are different sites, so the refresh cookie must be
+      # SameSite=None; Secure to reach the API from the browser.
+      - key: REFRESH_COOKIE_SAMESITE
+        value: none
+      - key: REFRESH_COOKIE_SECURE
+        value: "true"
+      # Recordings. The free plan's disk is ephemeral: use S3-compatible storage for anything real.
+      - key: MEDIA_STORAGE_BACKEND
+        value: local
+      - key: MEDIA_ENCRYPTION_KEY
+        sync: false   # base64 of 32 random bytes; see backend/.env.example
+      - key: RECORDING_RETENTION_DAYS
+        value: "7"
+      - key: RECORDING_ON_WITHDRAWAL
+        value: delete
   - type: keyvalue
     name: rec-sol-redis
     plan: free

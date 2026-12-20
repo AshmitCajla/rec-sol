@@ -99,6 +99,7 @@ class InterviewCreate(JobFields):
     max_uses: int = Field(default=0, ge=0)
     expires_at: datetime | None = None
     proctoring_mode: str = Field(default="standard", pattern="^(strict|standard|off)$")
+    question_mode: str = Field(default="adaptive", pattern="^(adaptive|standardized)$")
 
 
 class InterviewOut(BaseModel):
@@ -130,6 +131,7 @@ class InterviewOut(BaseModel):
     competency_descriptions: dict = {}
     required_coverage: float = 0.6
     proctoring_mode: str = "standard"
+    question_mode: str = "adaptive"
     created_at: datetime
     share_link: str | None = None
     candidate_count: int = 0
@@ -156,6 +158,7 @@ class InterviewUpdate(BaseModel):
     time_budget_minutes: int | None = Field(default=None, ge=5, le=120)
     status: InterviewStatus | None = None
     proctoring_mode: str | None = Field(default=None, pattern="^(strict|standard|off)$")
+    question_mode: str | None = Field(default=None, pattern="^(adaptive|standardized)$")
 
 
 class CandidateCreate(BaseModel):
