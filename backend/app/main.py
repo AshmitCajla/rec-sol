@@ -82,8 +82,22 @@ async def ready():
     return JSONResponse(status_code=200 if ok else 503, content={"status": "ready" if ok else "degraded", **checks})
 
 
+def _require_metrics_access(request: Request) -> None:
+    import hmac
+    from fastapi import HTTPException
+    token = settings.metrics_token
+    if not token:
+        if settings.environment in ("development", "test"):
+            return
+        raise HTTPException(404, "Not found")
+    supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if not hmac.compare_digest(supplied.encode(), token.encode()):
+        raise HTTPException(401, "Metrics token required")
+
+
 @app.get("/api/metrics")
-async def metrics():
+async def metrics(request: Request):
+    _require_metrics_access(request)
     from app.services.sessions import sessions
     from app.services.llm_service import llm_gateway
     from app.services.eval_queue import queue_depth

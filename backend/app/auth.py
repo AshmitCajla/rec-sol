@@ -39,9 +39,10 @@ def create_refresh_token(user_id: str, org_id: str) -> str:
                    timedelta(days=get_settings().refresh_token_expire_days))
 
 
-def create_candidate_token(candidate_id: uuid.UUID) -> str:
-    """Scoped to exactly one candidate; the only credential accepted on candidate routes."""
-    return _encode({"sub": str(candidate_id), "type": "candidate"},
+def create_candidate_token(candidate: Candidate) -> str:
+    """Scoped to one candidate and one interview; revoked by bumping candidate.session_epoch."""
+    return _encode({"sub": str(candidate.id), "iv": str(candidate.interview_id), "ep": candidate.session_epoch or 0,
+                    "type": "candidate", "jti": uuid.uuid4().hex},
                    timedelta(hours=get_settings().candidate_token_hours))
 
 
@@ -53,11 +54,27 @@ def decode_token(token: str) -> dict:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
 
-def candidate_id_from_token(token: str) -> uuid.UUID:
+def candidate_claims(token: str) -> dict:
     payload = decode_token(token)
-    if payload.get("type") != "candidate" or not payload.get("sub"):
+    if payload.get("type") != "candidate" or not payload.get("sub") or "iv" not in payload or "ep" not in payload:
         raise HTTPException(401, "Invalid candidate token")
-    return uuid.UUID(payload["sub"])
+    try:
+        payload["sub"] = uuid.UUID(payload["sub"])
+        payload["iv"] = uuid.UUID(payload["iv"])
+    except (ValueError, TypeError):
+        raise HTTPException(401, "Invalid candidate token")
+    return payload
+
+
+def candidate_id_from_token(token: str) -> uuid.UUID:
+    return candidate_claims(token)["sub"]
+
+
+def check_candidate_session(candidate: Candidate, claims: dict) -> None:
+    """The token must match this candidate, its interview, and the current session epoch."""
+    if (claims["sub"] != candidate.id or claims["iv"] != candidate.interview_id
+            or claims["ep"] != (candidate.session_epoch or 0) or candidate.erased_at is not None):
+        raise HTTPException(401, "Candidate session is no longer valid")
 
 
 async def get_current_user(
@@ -79,11 +96,13 @@ async def get_current_candidate(
     creds: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> Candidate:
-    if candidate_id_from_token(creds.credentials) != candidate_id:
+    claims = candidate_claims(creds.credentials)
+    if claims["sub"] != candidate_id:
         raise HTTPException(403, "Token does not belong to this candidate")
     candidate = (await db.execute(select(Candidate).where(Candidate.id == candidate_id))).scalar_one_or_none()
     if not candidate:
         raise HTTPException(404, "Candidate not found")
+    check_candidate_session(candidate, claims)
     return candidate
 
 

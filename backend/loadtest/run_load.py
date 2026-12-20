@@ -52,7 +52,9 @@ async def setup(n: int) -> None:
                                               "last_sequence_number", "current_question_index", "current_followups", "coverage"])
     await conn.close()
     with open(IDS_FILE, "w") as f:
-        json.dump([[str(c), create_candidate_token(c)] for (c,) in cands], f)
+        from types import SimpleNamespace
+        json.dump([[str(c), create_candidate_token(SimpleNamespace(id=c, interview_id=interview, session_epoch=0))]
+                   for (c,) in cands], f)
     print(f"created {n} candidates")
 
 

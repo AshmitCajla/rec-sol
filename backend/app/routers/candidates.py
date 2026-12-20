@@ -1,7 +1,7 @@
 import asyncio
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update, func
@@ -14,10 +14,12 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import (
     Interview, Candidate, CandidateBatch, Conversation, Message, User,
-    CandidateStatus, ConversationState, InterviewStatus, ProctoringViolation,
+    CandidateStatus, ConversationState, InterviewStatus, ProctoringViolation, UserRole,
 )
+from app.services.privacy import erase_candidate
 from app.ratelimit import rate_limit, hit
 from app.schemas import CandidateCreate, CandidateOut, CandidateProfileUpdate, MessageOut
+from app.services.sessions import sessions
 from app.services.resume_service import extract_text_from_pdf, parse_resume_text, ResumeError
 
 router = APIRouter(prefix="/api", tags=["candidates"])
@@ -44,6 +46,10 @@ def _interview_open(interview: Interview) -> None:
         raise HTTPException(400, "Interview is not open yet: the assessment blueprint has not been approved")
 
 
+def _invite_expiry() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(days=get_settings().invite_ttl_days)
+
+
 def _public_interview(interview: Interview) -> dict:
     return {
         "id": str(interview.id), "title": interview.title, "role": interview.role,
@@ -55,7 +61,8 @@ def _public_interview(interview: Interview) -> dict:
 async def _new_candidate(db: AsyncSession, interview_id, name: str, email: str, **extra) -> tuple[Candidate, str]:
     invite_token = secrets.token_urlsafe(32)
     candidate = Candidate(interview_id=interview_id, name=name, email=email or None,
-                          invite_token_hash=hash_token(invite_token), **extra)
+                          invite_token_hash=hash_token(invite_token), invite_expires_at=_invite_expiry(),
+                          session_epoch=0, **extra)
     db.add(candidate)
     await db.flush()
     db.add(Conversation(candidate_id=candidate.id))
@@ -97,7 +104,7 @@ async def register_via_share_link(share_token: str, body: CandidateCreate, db: A
         raise HTTPException(400, "This interview link has reached its maximum number of candidates")
 
     candidate, _ = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip())
-    return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate.id),
+    return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
             "candidate_name": candidate.name, **_public_interview(interview)}
 
 
@@ -109,6 +116,10 @@ async def _candidate_by_invite(db: AsyncSession, invite_token: str) -> tuple[Can
     if not row:
         raise HTTPException(404, "Invite not found")
     candidate, interview = row
+    if candidate.erased_at is not None:
+        raise HTTPException(404, "Invite not found")
+    if candidate.invite_expires_at and candidate.invite_expires_at < datetime.now(timezone.utc):
+        raise HTTPException(410, "This invitation has expired. Please ask the recruiter for a new link.")
     if candidate.status in (CandidateStatus.COMPLETED, CandidateStatus.EXPIRED):
         raise HTTPException(400, "This interview has already been completed")
     if interview.status != InterviewStatus.ACTIVE:
@@ -131,7 +142,7 @@ async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(
 @router.post("/candidates/by-invite/{invite_token}/session", dependencies=[Depends(rate_limit("invite_session", 20))])
 async def start_invite_session(invite_token: str, db: AsyncSession = Depends(get_db)):
     candidate, interview = await _candidate_by_invite(db, invite_token)
-    return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate.id),
+    return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
             "candidate_name": candidate.name, "proctoring_accommodation": candidate.proctoring_accommodation,
             **_public_interview(interview)}
 
@@ -218,6 +229,8 @@ async def update_candidate(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ):
     candidate = await get_org_candidate(candidate_id, user, db)
+    if candidate.erased_at is not None:
+        raise HTTPException(400, "Candidate data has been erased")
     changes = body.model_dump(exclude_unset=True)
     verified = changes.pop("verified", None)
     for field, value in changes.items():
@@ -238,10 +251,17 @@ async def regenerate_invite(candidate_id: uuid.UUID, request: Request,
     candidate = await get_org_candidate(candidate_id, user, db)
     if candidate.status == CandidateStatus.COMPLETED:
         raise HTTPException(400, "Candidate has already completed the interview")
+    if candidate.erased_at is not None:
+        raise HTTPException(400, "Candidate data has been erased")
     token = secrets.token_urlsafe(32)
     candidate.invite_token_hash = hash_token(token)
-    audit(db, user, "candidate_invite_regenerated", "candidate", candidate.id, None, request)
-    return {"invite_link": f"/interview/invite/{token}"}
+    candidate.invite_expires_at = _invite_expiry()
+    # Old links and every session issued from them stop working immediately.
+    candidate.session_epoch = (candidate.session_epoch or 0) + 1
+    await sessions.revoke(candidate.id)
+    audit(db, user, "candidate_invite_regenerated", "candidate", candidate.id,
+          {"expires_at": candidate.invite_expires_at.isoformat()}, request)
+    return {"invite_link": f"/interview/invite/{token}", "expires_at": candidate.invite_expires_at.isoformat()}
 
 
 @router.get("/candidates/{candidate_id}/violations")
@@ -338,6 +358,34 @@ async def add_candidate_manually(
     _interview_open(interview)
     candidate, invite_token = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip(),
                                                    profile_verified_at=datetime.now(timezone.utc))
-    audit(db, user, "candidate_added", "candidate", candidate.id, None, request)
+    audit(db, user, "candidate_added", "candidate", candidate.id,
+          {"invite_expires_at": candidate.invite_expires_at.isoformat()}, request)
     return {"candidate_id": str(candidate.id), "name": candidate.name, "email": candidate.email,
-            "invite_link": f"/interview/invite/{invite_token}"}
+            "invite_link": f"/interview/invite/{invite_token}",
+            "invite_expires_at": candidate.invite_expires_at.isoformat()}
+
+
+class ErasureRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@router.delete("/candidates/{candidate_id}/personal-data")
+async def erase_candidate_data(
+    candidate_id: uuid.UUID, body: ErasureRequest, request: Request,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    """Irreversibly erase a candidate's personal data (resume, transcript, evidence quotes, proctoring events).
+
+    Scores, the hiring decision and the audit trail are kept without identifying text. Admins only.
+    """
+    if user.role != UserRole.ADMIN:
+        raise HTTPException(403, "Only organisation admins can erase candidate data")
+    candidate = await get_org_candidate(candidate_id, user, db)
+    if candidate.erased_at is not None:
+        return {"status": "already_erased", "erased_at": candidate.erased_at.isoformat()}
+    removed = await erase_candidate(db, candidate)
+    await sessions.revoke(candidate.id)
+    # The audit entry holds no personal data: the reason is recruiter-written and counts only.
+    audit(db, user, "candidate_personal_data_erased", "candidate", candidate.id,
+          {"reason": body.reason, **removed}, request)
+    return {"status": "erased", "erased_at": candidate.erased_at.isoformat(), "removed": removed}

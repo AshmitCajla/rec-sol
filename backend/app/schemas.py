@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import field_validator, BaseModel, EmailStr, Field
 from app.models import (
     UserRole, CandidateStatus, ConversationState, InterviewStatus,
     MessageRole, Recommendation, Confidence
@@ -149,6 +149,8 @@ class CandidateOut(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     created_at: datetime
+    invite_expires_at: datetime | None = None
+    erased_at: datetime | None = None
     model_config = {"from_attributes": True}
 
 
@@ -187,6 +189,11 @@ class EvidenceOut(BaseModel):
     confidence: Confidence
     model_config = {"from_attributes": True}
 
+    @field_validator("evidence_quotes", "expected_elements", "missing_concepts", mode="before")
+    @classmethod
+    def _none_to_list(cls, v):
+        return v if v is not None else []
+
 
 class EvaluationOut(BaseModel):
     id: uuid.UUID
@@ -208,7 +215,7 @@ class EvaluationOut(BaseModel):
 
 class RecruiterReviewCreate(BaseModel):
     override_recommendation: Recommendation | None = None
-    decision: str | None = Field(default=None, pattern="^(advance|hold|reject)$")
+    decision: str | None = Field(default=None, pattern="^(advance|hold|reject|reinterview)$")
     feedback: str = Field(min_length=1, max_length=10000)
 
 

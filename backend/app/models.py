@@ -161,6 +161,10 @@ class Candidate(Base):
     resume_skills = Column(JSONB, default=list)
     resume_experience = Column(JSONB, default=list)
     invite_token_hash = Column(String(255), unique=True)
+    invite_expires_at = Column(DateTime(timezone=True))
+    # Bumped to revoke every issued candidate session token (invite regenerated, data erased).
+    session_epoch = Column(Integer, nullable=False, default=0, server_default="0")
+    erased_at = Column(DateTime(timezone=True))
 
     interview = relationship("Interview", back_populates="candidates")
     conversation = relationship("Conversation", back_populates="candidate", uselist=False)
@@ -269,7 +273,7 @@ class RecruiterReview(Base):
     evaluation_id = Column(UUID(as_uuid=True), ForeignKey("evaluations.id"), nullable=False)
     reviewer_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     override_recommendation = Column(SAEnum(Recommendation))
-    decision = Column(String(20))  # advance | hold | reject
+    decision = Column(String(20))  # advance | hold | reject | reinterview
     feedback = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 

@@ -67,11 +67,24 @@ async def compare_candidates(interview_id: uuid.UUID, user: User = Depends(get_c
             "overall_score": ev.overall_score, "coverage": ev.coverage,
             "recommendation": ev.overall_recommendation.value if ev.overall_recommendation else None,
             "decision": last_review.decision if last_review else None,
+            "rubric_version": ev.rubric_version, "prompt_version": ev.prompt_version,
+            "current_rubric": ev.rubric_version == interview.rubric_version,
             "scores": {e.competency: {"score": e.score, "status": e.status, "confidence": e.confidence.value}
                        for e in ev.evidence},
         })
-    rows.sort(key=lambda r: (r["overall_score"] is None, -(r["overall_score"] or 0)))
-    return {"competencies": interview.competency_weights, "candidates": rows}
+    # No ranking: rows are listed alphabetically; the recruiter decides how to weigh the evidence.
+    rows.sort(key=lambda r: r["name"].lower())
+    warnings = []
+    versions = {r["rubric_version"] for r in rows}
+    if len(versions) > 1 or any(not r["current_rubric"] for r in rows):
+        warnings.append({
+            "code": "mixed_rubric_versions",
+            "message": "Some candidates were evaluated against a different blueprint version. "
+                       "Scores are only directly comparable within the same version.",
+            "versions": sorted(v or "unknown" for v in versions),
+        })
+    return {"competencies": interview.competency_weights, "rubric_version": interview.rubric_version,
+            "candidates": rows, "warnings": warnings}
 
 
 @router.post("/evaluations/{evaluation_id}/review", response_model=RecruiterReviewOut)

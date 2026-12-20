@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
     candidate_token_hours: int = 24
+    invite_ttl_days: int = 14
+    login_failures_per_account: int = 10  # per 15 minutes, across all IPs
+    metrics_token: str = ""  # bearer token for /api/metrics; required outside development/test
+
+    # Data retention in days; 0 disables purging for that category. See docs/DATA_PRIVACY.md.
+    retention_resume_days: int = 180
+    retention_transcript_days: int = 365
+    retention_proctoring_days: int = 90
 
     llm_provider: str = "live"  # live | mock (mock is refused in production)
     llm_mock_latency_ms: int = 0
@@ -44,6 +52,7 @@ class Settings(BaseSettings):
     max_ws_sessions: int = 20000  # global when Redis is configured, otherwise per process
     resume_parse_concurrency: int = 4
     trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = 1  # proxies we run in front of the app; the client IP is that many entries from the right
 
     cors_origins: list[str] = ["http://localhost:3000"]
 

@@ -45,6 +45,7 @@ class SessionRegistry:
     def __init__(self):
         self._owners: dict[str, str] = {}
         self._local_locks: dict[str, asyncio.Lock] = {}
+        self._revoked: set[str] = set()
 
     @staticmethod
     def _owner_key(cid: str) -> str:
@@ -88,6 +89,35 @@ class SessionRegistry:
                 return True
             return False
         return bool(await redis.eval(_UNREGISTER, 2, self._owner_key(cid_s), SESSIONS_KEY, conn_id, cid_s))
+
+    @staticmethod
+    def _revoked_key(cid: str) -> str:
+        return f"rec:ws:revoked:{cid}"
+
+    async def revoke(self, cid: uuid.UUID) -> None:
+        """Force any live socket for this candidate to close on its next message."""
+        cid_s = str(cid)
+        redis = get_redis()
+        if redis is None:
+            self._owners.pop(cid_s, None)
+            self._revoked.add(cid_s)
+            return
+        await redis.set(self._revoked_key(cid_s), "1", ex=SESSION_TTL * 2)
+        await redis.delete(self._owner_key(cid_s))
+        await redis.zrem(SESSIONS_KEY, cid_s)
+
+    async def was_revoked(self, cid: uuid.UUID) -> bool:
+        redis = get_redis()
+        if redis is None:
+            return str(cid) in self._revoked
+        return bool(await redis.exists(self._revoked_key(str(cid))))
+
+    async def clear_revoked(self, cid: uuid.UUID) -> None:
+        redis = get_redis()
+        if redis is None:
+            self._revoked.discard(str(cid))
+            return
+        await redis.delete(self._revoked_key(str(cid)))
 
     async def count(self) -> int:
         redis = get_redis()

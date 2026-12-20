@@ -7,10 +7,17 @@ _local_windows: dict[str, tuple[int, float]] = {}
 
 
 def client_ip(request: Request) -> str:
-    if get_settings().trust_proxy_headers:
-        fwd = request.headers.get("x-forwarded-for")
-        if fwd:
-            return fwd.split(",")[0].strip()
+    """Client address for rate limiting.
+
+    Behind our own proxies, X-Forwarded-For is "<whatever the client sent>, ..., <addr our proxy saw>".
+    Only the entries appended by proxies we run are trustworthy, so read from the right.
+    """
+    s = get_settings()
+    if s.trust_proxy_headers:
+        parts = [p.strip() for p in (request.headers.get("x-forwarded-for") or "").split(",") if p.strip()]
+        hops = max(1, s.trusted_proxy_hops)
+        if len(parts) >= hops:
+            return parts[-hops]
     return request.client.host if request.client else "unknown"
 
 
@@ -32,6 +39,15 @@ async def hit(key: str, limit: int, window_seconds: int) -> bool:
         for k in [k for k, (_, exp) in _local_windows.items() if exp < now]:
             _local_windows.pop(k, None)
     return count <= limit
+
+
+async def count(key: str, window_seconds: int) -> int:
+    """Current value of a fixed-window counter without incrementing it."""
+    bucket = f"rec:rl:{key}:{int(time.time() // window_seconds)}"
+    redis = get_redis()
+    if redis is not None:
+        return int(await redis.get(bucket) or 0)
+    return _local_windows.get(bucket, (0, 0))[0]
 
 
 def rate_limit(name: str, limit: int, window_seconds: int = 60):

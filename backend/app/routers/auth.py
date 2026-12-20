@@ -6,10 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import User, Organization, UserRole
 from app.schemas import UserCreate, UserOut, LoginRequest, TokenResponse, RefreshRequest, OrgCreate
-from app.ratelimit import rate_limit
+from app.ratelimit import rate_limit, hit, count
+from app.config import get_settings
 from app.auth import (
     hash_password, verify_password, create_access_token,
-    create_refresh_token, decode_token, get_current_user,
+    create_refresh_token, decode_token, get_current_user, hash_token,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -48,9 +49,17 @@ async def register(body: UserCreate, db: AsyncSession = Depends(get_db)):
 
 @router.post("/login", response_model=TokenResponse, dependencies=[Depends(rate_limit("login", 10))])
 async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == body.email.strip().lower()))
+    email = body.email.strip().lower()
+    # Per-account limit: stops password guessing spread across many IPs. Counted for unknown emails too,
+    # so the response does not reveal whether an account exists.
+    fail_key, window = f"login_fail:{hash_token(email)}", 900
+    if await count(fail_key, window) >= get_settings().login_failures_per_account:
+        raise HTTPException(429, "Too many failed attempts for this account. Try again in 15 minutes.",
+                            headers={"Retry-After": str(window)})
+    result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
     if not user or not verify_password(body.password, user.password_hash):
+        await hit(fail_key, 1 << 30, window)
         raise HTTPException(401, "Invalid credentials")
     if not user.is_active:
         raise HTTPException(403, "Account deactivated")

@@ -7,7 +7,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
 from redis.exceptions import RedisError
 from sqlalchemy.exc import TimeoutError as PoolTimeout, OperationalError, InterfaceError
 from sqlalchemy import select
-from app.auth import candidate_id_from_token
+from app.auth import candidate_claims, check_candidate_session
 from app.database import async_session
 from app.models import Candidate, Conversation, Interview
 from app.services.ai_interviewer import interview_engine, InterviewError, TurnResult
@@ -49,7 +49,10 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
     try:
         cid = uuid.UUID(candidate_id)
         first = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=AUTH_TIMEOUT))
-        if first.get("type") != "auth" or candidate_id_from_token(first.get("token", "")) != cid:
+        if first.get("type") != "auth":
+            raise HTTPException(401)
+        claims = candidate_claims(str(first.get("token", "")))
+        if claims["sub"] != cid:
             raise HTTPException(403)
     except (ValueError, asyncio.TimeoutError, HTTPException, WebSocketDisconnect, json.JSONDecodeError):
         await websocket.close(code=4401, reason="Unauthorized")
@@ -71,6 +74,13 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
         await websocket.close(code=4404, reason="Candidate not found")
         return
     candidate, conv, interview = row
+    try:
+        check_candidate_session(candidate, claims)
+    except HTTPException:
+        await websocket.close(code=4401, reason="Session revoked")
+        return
+    # A fresh, valid token supersedes any earlier revocation marker for this candidate.
+    await sessions.clear_revoked(cid)
     required = required_signals(interview.proctoring_mode, candidate.proctoring_accommodation)
 
     conn_id = uuid.uuid4().hex
@@ -103,6 +113,9 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                 # Coordination store hiccup: keep the interview alive; ownership is re-checked next message.
                 logger.warning(f"Session touch failed for {cid}; continuing")
                 owner = True
+            if not owner and await sessions.was_revoked(cid):
+                await websocket.close(code=4401, reason="Session revoked")
+                break
             if not owner:
                 await websocket.send_json({"type": "session_replaced"})
                 await websocket.close(code=4409, reason="Session opened elsewhere")
