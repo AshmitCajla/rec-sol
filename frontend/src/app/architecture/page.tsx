@@ -113,7 +113,7 @@ function TurnDiagram() {
   const lanes = ["Candidate browser", "FastAPI /ws/interview", "Gnani STT", "PostgreSQL", "LLM gateway", "Gnani TTS"];
   const X = (i: number) => 80 + i * 160;
   const steps: [number, number, string, number][] = [
-    [0, 1, "candidate_answer {turn_id, WAV}", 80],
+    [0, 1, "utterance audio frames {turn_id}", 80],
     [1, 2, "audio (≤28 s chunks)", 115],
     [2, 1, "transcript (failure → text input)", 150],
     [1, 3, "Phase A: lock row, store answer", 185],
@@ -288,7 +288,7 @@ export default function ArchitecturePage() {
           </div>
         </Section>
 
-        <Section id="turn" title="Data flow: one interview turn" lead="Turn-based voice: the browser detects the end of the answer, sends it as one WAV, and receives the next question as text plus audio. There is no streaming recognition and no barge-in.">
+        <Section id="turn" title="Data flow: one interview turn" lead="Hands-free voice: a voice-activity detector in the browser streams the answer's audio to the server while the candidate speaks and marks where it ends; Gnani transcribes the finished answer. If the candidate talks over the interviewer, playback stops at once (barge-in) and the new answer is taken. Recognition runs per answer, not word-by-word streaming.">
           <Diagram label="One answer → next question. A Redis per-candidate lock serialises turns across instances; a repeated turn_id replays the stored reply instead of creating a second one." minWidth={760}>
             <TurnDiagram />
           </Diagram>
