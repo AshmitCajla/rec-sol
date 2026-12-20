@@ -264,6 +264,7 @@ export interface ProctoringPolicy {
   blocks_copy_paste_in_page: boolean;
   transmitted: string[];
   recorded?: string[];
+  records_camera?: boolean;
   not_recorded: string[];
   cannot_detect: string[];
 }

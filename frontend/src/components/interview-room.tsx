@@ -211,7 +211,7 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
             <li>An <strong className="text-foreground">AI interviewer</strong> asks the questions. Your answers are transcribed and stored.</li>
             {!!policy?.recorded?.length && <li>The interview is <strong className="text-foreground">recorded</strong>{proctor.needsCamera ? " (camera and audio" + (proctor.needsScreen ? ", plus your shared screen)" : ")") : " (audio)"} for the hiring team to review.</li>}
             <li>An AI evaluation is produced from the transcript; <strong className="text-foreground">a person on the hiring team makes every decision</strong>.</li>
-            {proctor.needsCamera && <li>Your camera must stay on.</li>}
+            {proctor.needsCamera && <li>Your camera must be on{policy?.required.includes("camera") ? " and stay on" : ""}.</li>}
             {proctor.needsScreen && <li>You will share your entire screen.</li>}
             {policy && policy.monitored.length > 0 && (
               <li>

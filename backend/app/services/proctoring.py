@@ -37,22 +37,27 @@ def required_signals(mode: str, accommodated: bool) -> set[str]:
     return {"camera", "screen"} if mode == "strict" else {"camera"}
 
 
-def _recorded(required: list[str]) -> list[str]:
+def records_camera(accommodated: bool) -> bool:
+    """The session recording includes camera video in every mode, like a video call; an accommodation waives it."""
+    return get_settings().recording_enabled and not accommodated
+
+
+def _recorded(required: list[str], accommodated: bool) -> list[str]:
     if not get_settings().recording_enabled:
         return []
     days = get_settings().retention_recording_days
     return [
         "A recording of the whole interview: your microphone and the AI interviewer's voice",
-        *(["Your camera video, for the whole interview"] if "camera" in required else []),
+        *(["Your camera video, for the whole interview"] if records_camera(accommodated) else []),
         *(["Your shared screen, for the whole interview"] if "screen" in required else []),
         "Only the hiring team can watch it" + (f"; it is deleted after {days} days" if days > 0 else ""),
     ]
 
 
-def _not_recorded(required: list[str]) -> list[str]:
+def _not_recorded(required: list[str], accommodated: bool) -> list[str]:
     recording = get_settings().recording_enabled
     return [
-        *(["The camera is not used"] if "camera" not in required else
+        *(["The camera is not used"] if "camera" not in required and not records_camera(accommodated) else
           [] if recording else ["Camera video: shown only to you, never uploaded or recorded"]),
         *(["Screen contents: only whether sharing is active is checked"] if "screen" in required and not recording else []),
         *([] if recording else
@@ -77,8 +82,9 @@ def policy(mode: str, accommodated: bool = False) -> dict:
             *(["The type and time of integrity events, such as leaving fullscreen or switching tabs"] if mode != "off" else []),
             *(["Whether your camera and screen share are on or off"] if required else []),
         ],
-        "recorded": _recorded(required),
-        "not_recorded": _not_recorded(required),
+        "records_camera": records_camera(accommodated),
+        "recorded": _recorded(required, accommodated),
+        "not_recorded": _not_recorded(required, accommodated),
         "cannot_detect": [
             "Switching to other applications (Alt+Tab or Cmd+Tab) beyond this page losing focus",
             "Other devices, people in the room, or what is on another screen",

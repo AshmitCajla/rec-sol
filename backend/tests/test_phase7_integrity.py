@@ -35,8 +35,10 @@ async def test_policy_per_mode_and_accommodation():
     # Disclosures: the recording covers exactly what the mode uses; browsers cannot see app switching.
     assert any("camera video" in x.lower() for x in strict["recorded"])
     assert any("shared screen" in x for x in strict["recorded"])
-    assert not any("camera" in x.lower() or "screen" in x for x in off["recorded"][:-1])
-    assert any("microphone" in x for x in off["recorded"])
+    # Like a video call, every mode records camera and audio; an accommodation waives the camera.
+    assert off["records_camera"] and any("camera video" in x.lower() for x in off["recorded"])
+    assert not any("screen" in x for x in off["recorded"]) and any("microphone" in x for x in off["recorded"])
+    assert not acc["records_camera"] and not any("camera" in x.lower() for x in acc["recorded"])
     assert any("Alt+Tab" in x for x in strict["cannot_detect"])
     assert not any("event" in x for x in off["transmitted"])
 

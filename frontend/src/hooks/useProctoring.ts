@@ -28,7 +28,8 @@ const CLIENT_DEDUPE_MS = 3000;
 
 export function useProctoring({ candidateId, token, mode, accommodated, policy, onSignals }: Options) {
   // The server policy is authoritative; the fallback mirrors it for older servers.
-  const needsCamera = policy ? policy.required.includes("camera") : !accommodated && mode !== "off";
+  // The camera is also needed when the session recording includes video (every mode, unless accommodated).
+  const needsCamera = policy ? policy.required.includes("camera") || !!policy.records_camera : !accommodated && mode !== "off";
   const needsScreen = policy ? policy.required.includes("screen") : !accommodated && mode === "strict";
   const blocksInPage = policy ? policy.blocks_copy_paste_in_page : false;
   const monitoring = policy ? policy.monitored.length > 0 : mode !== "off";
