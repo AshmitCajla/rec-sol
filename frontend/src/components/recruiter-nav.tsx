@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { auth } from "@/lib/api";
 
 const LINKS: Array<[string, string]> = [
-  ["/dashboard", "Overview"], ["/dashboard/people", "Candidates"], ["/dashboard/candidates", "Manage by job"],
+  ["/dashboard", "Overview"], ["/dashboard/campaigns", "Campaigns"], ["/dashboard/people", "Candidates"], ["/dashboard/candidates", "Manage by job"],
   ["/dashboard/settings", "Settings"],
 ];
 
@@ -25,7 +25,7 @@ export function RecruiterNav() {
           </Link>
           <div className="hidden md:flex items-center gap-1 text-sm">
             {LINKS.map(([href, label]) => (
-              <Link key={href} href={href} aria-current={path === href ? "page" : undefined}
+              <Link key={href} href={href} aria-current={(path === href || (href !== "/dashboard" && path.startsWith(href + "/"))) ? "page" : undefined}
                 className={`px-3 py-1.5 rounded-md ${path === href ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-muted/60"}`}>
                 {label}
               </Link>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { api, type Candidate, type Evaluation, type Interview, type RecordingSegment } from "@/lib/api";
+import { ActivityPanel, DecisionPanel, ReportPanel } from "@/components/campaign/candidate-panels";
 
 type Comparison = Awaited<ReturnType<typeof api.getComparison>>;
 type Review = Awaited<ReturnType<typeof api.listReviews>>[number];
@@ -30,10 +31,10 @@ export default function ReviewPage() {
   );
 }
 
-type Tab = "assessment" | "transcript" | "recording" | "questions" | "profile" | "integrity";
+type Tab = "report" | "assessment" | "transcript" | "recording" | "questions" | "profile" | "integrity" | "activity";
 const TABS: Array<[Tab, string]> = [
-  ["assessment", "Assessment"], ["transcript", "Transcript"], ["recording", "Recording & transcript"], ["questions", "Question history"],
-  ["profile", "Profile & resume"], ["integrity", "Integrity timeline"],
+  ["report", "First-round report"], ["assessment", "Scores & overrides"], ["transcript", "Transcript"], ["recording", "Recording & transcript"], ["questions", "Question history"],
+  ["profile", "Profile & resume"], ["integrity", "Integrity timeline"], ["activity", "Invitation & access history"],
 ];
 
 function OverrideForm({ onSubmit }: { onSubmit: (score: number, reason: string) => Promise<void> }) {
@@ -187,9 +188,7 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
   const [transcript, setTranscript] = useState<Turn[]>([]);
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [resume, setResume] = useState<Resume | null>(null);
-  const [tab, setTab] = useState<Tab>("assessment");
-  const [decision, setDecision] = useState("");
-  const [feedback, setFeedback] = useState("");
+  const [tab, setTab] = useState<Tab>("report");
   const [recOverride, setRecOverride] = useState("");
   const [recReason, setRecReason] = useState("");
   const [note, setNote] = useState<string | null>(null);
@@ -215,19 +214,6 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
   const openTab = (t: Tab) => {
     setTab(t);
     if (t === "profile" && !resume) api.resumePreview(candidateId).then(setResume).catch(() => setResume(null));
-  };
-
-  const submit = async () => {
-    if (!evaluation || !feedback.trim()) return;
-    try {
-      await api.addReview(evaluation.id, { feedback: feedback.trim(), ...(decision ? { decision } : {}) });
-      setFeedback("");
-      setDecision("");
-      setNote(decision ? "Decision recorded." : "Note added.");
-      load();
-    } catch (e) {
-      setNote(e instanceof Error ? e.message : "Failed to save");
-    }
   };
 
   const override = async (data: { competency?: string; score?: number; recommendation?: string; reason: string }) => {
@@ -446,9 +432,17 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
         </div>
       )}
 
+      {tab === "report" && <ReportPanel candidateId={candidateId} onSeek={() => openTab("recording")} />}
+      {tab === "activity" && <ActivityPanel candidateId={candidateId} />}
+
+      {candidate && (
+        <DecisionPanel candidateId={candidateId} stage={candidate.stage} aiRecommendation={evaluation?.overall_recommendation ?? null}
+          onChanged={() => { void load(); }} />
+      )}
+
       {evaluation && (
         <div className="rounded-lg border bg-card p-5 space-y-3">
-          <h3 className="font-semibold">Notes and final decision</h3>
+          <h3 className="font-semibold">Review notes (legacy) and AI recommendation override</h3>
           {reviews.length > 0 && (
             <div className="space-y-2 text-sm">
               {reviews.map((r) => (
@@ -460,21 +454,8 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
               ))}
             </div>
           )}
-          <div className="flex flex-wrap gap-2">
-            {[["advance", "Advance"], ["hold", "Hold"], ["reject", "Reject"], ["reinterview", "Request another interview"]].map(([d, label]) => (
-              <button key={d} onClick={() => setDecision(decision === d ? "" : d)} aria-pressed={decision === d}
-                className={`h-8 px-3 rounded-md border text-xs ${decision === d ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{label}</button>
-            ))}
-          </div>
-          <textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={3} aria-label="Notes or reasoning"
-            className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-            placeholder="Notes or reasoning (required). Pick a decision above, or leave none to add a note." />
-          <button onClick={submit} disabled={!feedback.trim()} className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-sm disabled:opacity-50">
-            {decision ? "Record decision" : "Add note"}
-          </button>
-
           <details className="pt-2 border-t">
-            <summary className="cursor-pointer text-sm font-medium">Override the AI recommendation</summary>
+            <summary className="cursor-pointer text-sm font-medium">Record your own recommendation next to the AI&apos;s</summary>
             <div className="mt-2 space-y-2">
               <select value={recOverride} onChange={(e) => setRecOverride(e.target.value)} aria-label="Your recommendation"
                 className="h-8 rounded-md border bg-background px-2 text-sm">

@@ -47,3 +47,20 @@ transcript line to seek. Results on 2026-12-20: 19/19 (delete) and 23/23 (retain
 
 **These runs use Chromium's fake media devices and typed answers.** They are not real-hardware or real-speech tests.
 The registration endpoint is rate limited (5 per 5 minutes per IP); clear Redis between repeated runs.
+
+### Campaign flow
+
+With the API, the jobs worker (`REDIS_URL` set, `EMAIL_BACKEND=file`) and the built frontend running:
+
+```bash
+cd frontend
+OUTBOX=../backend/var/outbox node e2e/campaign-flow.mjs /tmp/shots
+```
+
+It registers a recruiter, creates a campaign through the wizard, generates and approves the plan and questions,
+imports a CSV with unfamiliar headers (one invalid email, one duplicate, one formula-looking name), launches, reads the
+three invitation `.eml` files, opens one link as the candidate, checks the open is tracked, and checks the dashboard,
+candidate table, CSV export (formula neutralised) and summary-report tab. Result on 2026-12-20: 17/17 checks passed.
+
+**What this does not prove:** no email left the machine (the file backend writes `.eml`); the plan and questions came
+from the job-field fallback and the mock model, not a live LLM.
