@@ -25,6 +25,7 @@ An AI-powered technical screening platform that conducts structured, adaptive vo
 | Database | PostgreSQL (asyncpg) |
 | Real-Time | WebSocket with reconnection |
 | LLM | Groq + OpenRouter (fallback) |
+| Agent framework | LangGraph (evaluation agent graph) |
 | Voice | Gnani STT/TTS |
 | Auth | JWT (access + refresh), bcrypt |
 | Deployment | Vercel + Render |
@@ -99,6 +100,22 @@ The full list with comments is in `backend/.env.example`.
 * [Proctoring](documentation/PROCTORING.md): what a browser can and cannot detect, lockdown design, accommodations
 * [Testing](documentation/TESTING.md): backend suite, frontend checks, Playwright flow
 * [Known limitations](documentation/KNOWN_LIMITATIONS.md): what is unverified or not built
+
+## AI agents
+
+**Interviewer agent (real-time, `app/services/ai_interviewer.py`).** Each turn: perceive (Gnani STT, then intent:
+answer, repeat, clarify, explain a term, break, process question, stop) → plan → act (LLM phrasing, Gnani TTS) →
+persist. Actions: next core question, follow-up probe (max 2 per question), probe an unverified resume claim, repeat,
+rephrase, explain, break/resume, confirm withdrawal, close at the time budget. The approved blueprint fixes the
+competency, rubric and difficulty of every question; the LLM only phrases and decides whether one more probe would
+improve the evidence. It is hand-built rather than framework-driven on purpose: a live voice turn needs tight latency
+control, and fairness needs every candidate held to the same blueprint rather than open-ended autonomy.
+
+**Evaluation agent (LangGraph, `app/agents/evaluation_graph.py`).** An explicit state graph run by the evaluation
+worker: `gather_evidence → propose_scores (LLM) → verify_and_score → finalize`, with the LLM node skipped when there is
+no candidate evidence. The model proposes; deterministic code verifies quotes against the transcript, marks
+competencies without verified evidence as not assessed, and computes the score. Provider errors propagate to the
+worker's retry policy, so a failure never becomes an invented score.
 
 ## Architecture
 

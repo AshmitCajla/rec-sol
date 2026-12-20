@@ -196,8 +196,27 @@ function RecordingDiagram() {
   );
 }
 
+function EvalGraphDiagram() {
+  return (
+    <svg viewBox="0 0 960 190" className="w-full h-auto" role="img" aria-label="LangGraph evaluation agent graph">
+      <Defs />
+      <B x={10} y={65} w={90} h={44} title="START" />
+      <B x={130} y={55} w={170} h={64} title="gather_evidence" sub={"answers by competency\ninjection screening"} />
+      <B x={340} y={10} w={170} h={64} title="propose_scores" sub={"LLM · schema-validated\nscores, quotes, gaps"} accent />
+      <B x={550} y={55} w={180} h={64} title="verify_and_score" sub={"drop invented quotes\nno quote → not assessed"} accent />
+      <B x={760} y={55} w={110} h={64} title="finalize" sub={"withdrawal flags"} />
+      <B x={890} y={65} w={60} h={44} title="END" />
+      <A d="M100,87 L130,87" />
+      <A d="M300,75 L340,50" label="evidence" lx={305} ly={52} />
+      <A d="M510,50 L550,75" />
+      <A d="M300,105 C380,160 480,160 550,110" label="no evidence: skip the model" lx={425} ly={168} dashed />
+      <A d="M730,87 L760,87" /><A d="M870,87 L890,87" />
+    </svg>
+  );
+}
+
 export default function ArchitecturePage() {
-  const toc: [string, string][] = [["system", "System"], ["deploy", "Current vs future"], ["turn", "Interview turn"], ["state", "State machine"],
+  const toc: [string, string][] = [["system", "System"], ["agents", "AI agents"], ["deploy", "Current vs future"], ["turn", "Interview turn"], ["state", "State machine"],
     ["eval", "Evaluation"], ["recording", "Recording"], ["security", "Security"], ["capacity", "Capacity"]];
   return (
     <div className="min-h-screen bg-background">
@@ -235,7 +254,7 @@ export default function ArchitecturePage() {
             what is future design.
           </p>
           <div className="mt-5 flex flex-wrap gap-2 text-xs">
-            {["Next.js 16 · Vercel", "FastAPI · Render", "PostgreSQL 16", "Redis", "Gnani STT + TTS", "Groq → OpenRouter", "AES-256-GCM media"].map((t) => (
+            {["Next.js 16 · Vercel", "FastAPI · Render", "PostgreSQL 16", "Redis", "Gnani STT + TTS", "Groq → OpenRouter", "LangGraph", "AES-256-GCM media"].map((t) => (
               <span key={t} className="rounded-full border px-3 py-1 text-muted-foreground">{t}</span>
             ))}
           </div>
@@ -268,6 +287,27 @@ export default function ArchitecturePage() {
               <p><b className="text-foreground">Gnani</b> STT (prisma-v3.0) and TTS (timbre-v3.0), en-IN.</p>
               <p><b className="text-foreground">LLM</b>: Groq <code>gpt-oss-120b</code> first, OpenRouter fallback; per-provider circuit breaker; outputs validated with Pydantic.</p>
             </Card>
+          </div>
+        </Section>
+
+        <Section id="agents" title="AI agents" lead="Two agents with different jobs and different freedom. The interviewer converses; the evaluator judges. Neither sees the other's reasoning, and neither makes the hiring decision.">
+          <div className="grid lg:grid-cols-2 gap-4">
+            <Card title="Interviewer agent" tag="real-time">
+              <p><b className="text-foreground">Loop per turn:</b> perceive (Gnani STT, intent: answer, repeat, clarify, explain a term, break, question about the process, stop) → plan → act (LLM phrasing, Gnani TTS) → persist state.</p>
+              <p><b className="text-foreground">Actions:</b> next core question, follow-up probe (max 2 per question), probe an unverified resume claim, repeat, rephrase, explain, answer a process question, break and resume, confirm withdrawal, close when the time budget is used.</p>
+              <p><b className="text-foreground">Guardrails:</b> the approved blueprint fixes which competency comes next, its rubric and difficulty; the LLM may only phrase and decide whether one more probe would improve the evidence. A withdrawal is detected by rules before any model call. Every action is a validated state-machine transition.</p>
+              <p>Hand-built rather than framework-driven on purpose: a live voice turn needs tight latency control, and fairness needs the same blueprint for every candidate, not open-ended autonomy.</p>
+            </Card>
+            <Card title="Evaluation agent" tag="LangGraph">
+              <p>An explicit <b className="text-foreground">LangGraph</b> state graph (<code>app/agents/evaluation_graph.py</code>), run by the evaluation worker after the interview, on the transcript only.</p>
+              <p>The model proposes; code decides. The LLM node is skipped entirely when there is no candidate evidence, and its output must survive deterministic verification before it becomes a score.</p>
+              <p>Provider errors propagate to the worker, which retries with backoff, so a failure never becomes a made-up score.</p>
+            </Card>
+          </div>
+          <div className="mt-4">
+            <Diagram label="The evaluation agent's graph (nodes and edges as compiled by LangGraph)." minWidth={760}>
+              <EvalGraphDiagram />
+            </Diagram>
           </div>
         </Section>
 
@@ -305,7 +345,7 @@ export default function ArchitecturePage() {
           </Diagram>
         </Section>
 
-        <Section id="eval" title="Evidence-based evaluation" lead="A separate engine, run by the worker after the interview. It sees the transcript, not the resume, and it never decides.">
+        <Section id="eval" title="Evidence-based evaluation" lead="The evaluation agent (LangGraph, above) runs in the worker after the interview. It sees the transcript, not the resume, and it never decides.">
           <div className="grid md:grid-cols-4 gap-3 items-stretch">
             {[
               ["1. Transcript", "candidate turns grouped by competency; requests and the withdrawal are never evidence"],

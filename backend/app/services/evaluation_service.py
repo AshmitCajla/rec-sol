@@ -222,55 +222,12 @@ async def evaluate_transcript(turns: list[dict], bp: dict, role: str, ended_earl
     bp: {competency_weights, competency_descriptions?, question_bank?, required_coverage?}.
     Returns {llm (raw proposal or None), result (post-processed), flags, provider, model}.
     """
-    weights = dict(bp.get("competency_weights") or {})
-    required_coverage = bp.get("required_coverage") or MIN_COVERAGE_FOR_RECOMMENDATION
-    turns_by_comp: dict[str, list[dict]] = {}
-    lines, flags, last_question = [], [], None
-    for m in turns:
-        content, competency, kind = m["content"], m.get("competency"), m.get("kind")
-        tag = f" [{competency}]" if competency else ""
-        if m["role"] == "candidate":
-            if addresses_evaluator(content) and "candidate_text_contained_instructions" not in flags:
-                flags.append("candidate_text_contained_instructions")
-            if kind in NON_ANSWER_KINDS:
-                # Requests, meta remarks and the withdrawal itself are never evidence of skill.
-                lines.append(f"CANDIDATE ({kind}): {content}")
-                continue
-            lines.append(f"CANDIDATE{tag}: {content}")
-            if competency:
-                turns_by_comp.setdefault(competency, []).append({
-                    "text": content, "message_id": m.get("message_id"), "sequence_number": m.get("sequence_number"),
-                    "question": last_question,
-                })
-            continue
-        last_question = content[:500]
-        if kind == "claim_probe":
-            lines.append(f"INTERVIEWER{tag} (asks about an unverified resume claim): {content}")
-        else:
-            lines.append(f"INTERVIEWER{tag}: {content}")
-
-    llm_result, provider, model = None, "system", "no_evidence"
-    if any(turns_by_comp.values()):
-        competencies = "\n".join(f"- {k}: {v * 100:.0f}%" for k, v in weights.items()) + _rubric_lines(bp)
-        llm_result, response = await llm_gateway.call_structured(
-            messages=[
-                {"role": "system", "content": EVALUATION_SYSTEM_PROMPT.format(
-                    role=role, competencies=competencies, transcript="\n".join(lines))},
-                {"role": "user", "content": "Produce the evaluation."},
-            ],
-            schema=LLMFullEvaluation,
-            max_tokens=get_settings().llm_max_tokens_long,
-            temperature=0.1,
-        )
-        provider, model = response.provider, response.model
-    result = post_process(llm_result, weights, turns_by_comp, required_coverage, rubric_by_competency(bp))
-    if ended_early:
-        flags.append("interview_withdrawn_early")
-        for row in result["rows"]:
-            if row["status"] == "not_assessed":
-                row["explanation"] = NOT_REACHED_EARLY
-    return {"llm": llm_result, "result": result, "flags": flags, "provider": provider, "model": model,
-            "turns_by_competency": turns_by_comp}
+    # The steps run as a LangGraph state graph (app/agents/evaluation_graph.py): gather_evidence -> propose_scores
+    # (LLM, skipped when there is no evidence) -> verify_and_score (deterministic guardrails) -> finalize.
+    from app.agents.evaluation_graph import EVALUATION_GRAPH
+    out = await EVALUATION_GRAPH.ainvoke({"turns": turns, "bp": bp, "role": role, "ended_early": ended_early})
+    return {"llm": out["llm"], "result": out["result"], "flags": out["flags"], "provider": out["provider"],
+            "model": out["model"], "turns_by_competency": out["turns_by_comp"]}
 
 
 class EvaluationEngine:
