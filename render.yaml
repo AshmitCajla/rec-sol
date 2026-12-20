@@ -47,7 +47,7 @@ services:
       - key: MEDIA_STORAGE_BACKEND
         value: local
       - key: MEDIA_ENCRYPTION_KEY
-        sync: false   # base64 of 32 random bytes; see backend/.env.example
+        generateValue: true   # Render generates a random secret once; keep it, or old recordings cannot be decrypted
       - key: RECORDING_RETENTION_DAYS
         value: "7"
       - key: RECORDING_ON_WITHDRAWAL

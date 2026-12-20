@@ -12,6 +12,7 @@ Nothing here ever produces a public URL: playback goes through short-lived signe
 """
 import asyncio
 import base64
+import hashlib
 import logging
 import os
 import time
@@ -32,14 +33,18 @@ def _key_bytes() -> bytes | None:
     raw = get_settings().media_encryption_key
     if not raw:
         return None
+    raw = raw.strip()
     try:
-        norm = raw.strip().replace("+", "-").replace("/", "_")
+        norm = raw.replace("+", "-").replace("/", "_")
         key = base64.urlsafe_b64decode(norm + "=" * (-len(norm) % 4))
-    except Exception as e:  # noqa: BLE001
-        raise MediaStorageError("MEDIA_ENCRYPTION_KEY must be base64 of 32 bytes") from e
-    if len(key) != 32:
-        raise MediaStorageError("MEDIA_ENCRYPTION_KEY must be base64 of 32 bytes")
-    return key
+    except Exception:  # noqa: BLE001
+        key = b""
+    if len(key) == 32:
+        return key
+    # Any other high-entropy secret (for example a platform-generated value) is hashed into a 256-bit key.
+    if len(raw) >= 32:
+        return hashlib.sha256(raw.encode()).digest()
+    raise MediaStorageError("MEDIA_ENCRYPTION_KEY must be base64 of 32 bytes, or a random secret of 32+ characters")
 
 
 def seal(data: bytes, aad: bytes) -> bytes:

@@ -260,3 +260,20 @@ async def test_final_flush_after_early_exit_follows_the_disclosed_policy(client,
         assert r.status_code == 200 and done.json()["status"] == "complete" and rec["status"] == "complete"
     else:
         assert r.status_code == 409 and rec["status"] == "deleted" and not _files(storage)
+
+
+def test_media_key_accepts_base64_or_generated_secret(monkeypatch):
+    import base64, os
+    import pytest as _pytest
+    from app.config import get_settings
+    from app.services import media_storage as m
+    s = get_settings()
+    raw = os.urandom(32)
+    monkeypatch.setattr(s, "media_encryption_key", base64.b64encode(raw).decode())
+    assert m._key_bytes() == raw
+    monkeypatch.setattr(s, "media_encryption_key", "platform-generated-" + "q" * 30)  # e.g. Render generateValue
+    k = m._key_bytes()
+    assert len(k) == 32 and m._key_bytes() == k  # stable across calls
+    monkeypatch.setattr(s, "media_encryption_key", "too-short")
+    with _pytest.raises(m.MediaStorageError):
+        m._key_bytes()
