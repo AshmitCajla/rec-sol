@@ -2,6 +2,7 @@
 
 import { useState, useRef, useCallback, useEffect } from "react";
 import { api, getWsUrl } from "@/lib/api";
+import { blobToBase64, toWav16k } from "@/lib/wav";
 
 export interface ChatMessage {
   role: "interviewer" | "candidate";
@@ -9,7 +10,8 @@ export interface ChatMessage {
 }
 
 export type Connection = "idle" | "connecting" | "connected" | "reconnecting" | "closed" | "replaced";
-export type Phase = "waiting" | "listening" | "processing" | "paused" | "completed";
+// listening = the candidate's turn; transcribing/thinking = the server is working on the answer.
+export type Phase = "waiting" | "listening" | "transcribing" | "thinking" | "paused" | "completed";
 
 interface PendingTurn {
   turn_id: string;
@@ -20,6 +22,7 @@ interface PendingTurn {
 
 const PING_MS = 20_000;
 const MAX_RECONNECTS = 8;
+const MAX_RECORDING_MS = 5 * 60_000;
 
 function pickMime(): string {
   if (typeof MediaRecorder === "undefined") return "";
@@ -37,6 +40,7 @@ function speakWithBrowser(text: string, onState: (playing: boolean) => void) {
   const preferred = voices.find((v) => v.lang.startsWith("en") && /Google|Samantha|Daniel/.test(v.name))
     || voices.find((v) => v.lang.startsWith("en"));
   if (preferred) u.voice = preferred;
+  onState(true);
   u.onstart = () => onState(true);
   u.onend = () => onState(false);
   u.onerror = () => onState(false);
@@ -53,6 +57,8 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   const [voice, setVoice] = useState({ stt: false, tts: false });
   const [isRecording, setIsRecording] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
+  // Set when voice failed this session (mic denied, STT down): the UI switches to text input.
+  const [voiceProblem, setVoiceProblem] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pendingRef = useRef<PendingTurn | null>(null);
@@ -62,9 +68,25 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   const signalsRef = useRef<Record<string, boolean>>({});
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const lastSpokenRef = useRef<{ text: string; audio: string | null } | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectRef = useRef<() => void>(() => {});
 
+  const stopSpeaking = useCallback(() => {
+    const src = sourceRef.current;
+    sourceRef.current = null;
+    if (src) {
+      src.onended = null;
+      try { src.stop(); } catch { /* already stopped */ }
+    }
+    if (typeof window !== "undefined") window.speechSynthesis?.cancel();
+    setAudioPlaying(false);
+  }, []);
+
   const speak = useCallback((text: string, audioB64: string | null) => {
+    stopSpeaking();
+    lastSpokenRef.current = { text, audio: audioB64 };
     if (!audioB64) {
       speakWithBrowser(text, setAudioPlaying);
       return;
@@ -73,18 +95,29 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
       const bytes = Uint8Array.from(atob(audioB64), (c) => c.charCodeAt(0));
       audioCtxRef.current ??= new AudioContext();
       const ctx = audioCtxRef.current;
+      void ctx.resume();
+      setAudioPlaying(true);
       ctx.decodeAudioData(bytes.buffer, (buffer) => {
         const src = ctx.createBufferSource();
         src.buffer = buffer;
         src.connect(ctx.destination);
-        src.onended = () => setAudioPlaying(false);
-        setAudioPlaying(true);
+        src.onended = () => {
+          if (sourceRef.current === src) sourceRef.current = null;
+          setAudioPlaying(false);
+        };
+        sourceRef.current = src;
         src.start(0);
       }, () => speakWithBrowser(text, setAudioPlaying));
     } catch {
       speakWithBrowser(text, setAudioPlaying);
     }
-  }, []);
+  }, [stopSpeaking]);
+
+  // Repeat the last question locally: no server turn, so it never counts against the candidate.
+  const replayQuestion = useCallback(() => {
+    const last = lastSpokenRef.current;
+    if (last) speak(last.text, last.audio);
+  }, [speak]);
 
   const sendRaw = useCallback((msg: object): boolean => {
     const ws = wsRef.current;
@@ -102,7 +135,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
 
   const sendPending = useCallback(() => {
     const turn = pendingRef.current;
-    if (turn && sendRaw({ type: "candidate_answer", ...turn })) setPhase("processing");
+    if (turn && sendRaw({ type: "candidate_answer", ...turn })) setPhase(turn.audio ? "transcribing" : "thinking");
   }, [sendRaw]);
 
   const handleMessage = useCallback((data: Record<string, unknown>) => {
@@ -132,8 +165,11 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
       case "transcription":
         setMessages((prev) => [...prev, { role: "candidate", content: data.text as string }]);
         break;
+      case "status":
+        if (data.phase === "transcribing") setPhase("transcribing");
+        break;
       case "processing":
-        setPhase("processing");
+        setPhase("thinking");
         break;
       case "busy": {
         setNotice(data.message as string);
@@ -169,7 +205,9 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
             pendingRef.current = null;
             if (dropped.text) setMessages((prev) => prev.slice(0, -1));
           }
-          setPhase((p) => (p === "processing" ? "listening" : p));
+          setPhase((p) => (p === "transcribing" || p === "thinking" ? "listening" : p));
+          // Voice failed: nothing was submitted as an answer. Offer text so the interview can continue.
+          if (data.fallback === "text") setVoiceProblem(data.message as string);
         }
         setNotice(data.message as string);
         break;
@@ -229,39 +267,74 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   }, [sendPending]);
 
   const startRecording = useCallback(async () => {
-    if (pendingRef.current) return;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = pickMime();
-      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      const chunks: Blob[] = [];
-      recorder.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunks, { type: recorder.mimeType });
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          pendingRef.current = {
-            turn_id: crypto.randomUUID(),
-            audio: (reader.result as string).split(",")[1],
-            mime: recorder.mimeType,
-          };
-          sendPending();
-        };
-        reader.readAsDataURL(blob);
-      };
-      recorderRef.current = recorder;
-      recorder.start();
-      setIsRecording(true);
-    } catch {
-      setNotice("Microphone access was denied. You can answer in text mode instead.");
+    if (pendingRef.current || recorderRef.current) return;
+    stopSpeaking(); // the candidate may interrupt the interviewer
+    if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      const msg = "This browser cannot record audio. Please answer in text.";
+      setNotice(msg);
+      setVoiceProblem(msg);
+      return;
     }
-  }, [sendPending]);
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      const name = e instanceof DOMException ? e.name : "";
+      const msg = name === "NotAllowedError"
+        ? "Microphone access is blocked. Allow it in your browser's site settings, or answer in text."
+        : name === "NotFoundError"
+          ? "No microphone was found. Connect one, or answer in text."
+          : "The microphone could not be started. You can answer in text.";
+      setNotice(msg);
+      setVoiceProblem(msg);
+      return;
+    }
+    const mime = pickMime();
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      recorderRef.current = null;
+      if (recordTimerRef.current) clearTimeout(recordTimerRef.current);
+      const recorded = new Blob(chunks, { type: recorder.mimeType });
+      if (recorded.size === 0) {
+        setNotice("Nothing was recorded. Please try again or answer in text.");
+        return;
+      }
+      setPhase("transcribing");
+      toWav16k(recorded)
+        .then(blobToBase64)
+        .then((audio) => {
+          pendingRef.current = { turn_id: crypto.randomUUID(), audio, mime: "audio/wav" };
+          sendPending();
+        })
+        .catch(() => {
+          const msg = "Your recording could not be processed in this browser. Please answer in text.";
+          setPhase("listening");
+          setNotice(msg);
+          setVoiceProblem(msg);
+        });
+    };
+    recorderRef.current = recorder;
+    recorder.start();
+    setIsRecording(true);
+    setNotice(null);
+    recordTimerRef.current = setTimeout(() => {
+      if (recorder.state === "recording") {
+        recorder.stop();
+        setIsRecording(false);
+        setNotice("Recordings are limited to 5 minutes, so this one was sent automatically.");
+      }
+    }, MAX_RECORDING_MS);
+  }, [sendPending, stopSpeaking]);
 
   const stopRecording = useCallback(() => {
-    recorderRef.current?.stop();
+    if (recorderRef.current?.state === "recording") recorderRef.current.stop();
     setIsRecording(false);
   }, []);
+
+  const clearVoiceProblem = useCallback(() => setVoiceProblem(null), []);
 
   const sendSignals = useCallback((signals: Record<string, boolean>) => {
     signalsRef.current = signals;
@@ -279,14 +352,17 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
       finishedRef.current = true;
       wsRef.current?.close();
+      if (recordTimerRef.current) clearTimeout(recordTimerRef.current);
+      if (recorderRef.current?.state === "recording") recorderRef.current.stop();
       audioCtxRef.current?.close();
       if (typeof window !== "undefined") window.speechSynthesis?.cancel();
     };
   }, [sendRaw]);
 
   return {
-    connection, phase, messages, notice, voice, requiredSignals, missingSignals, isRecording, audioPlaying,
+    connection, phase, messages, notice, voice, requiredSignals, missingSignals, isRecording, audioPlaying, voiceProblem,
     connect, loadHistory, sendTextAnswer, startRecording, stopRecording, sendSignals, endInterview,
+    replayQuestion, stopSpeaking, clearVoiceProblem,
     hasPendingTurn: () => pendingRef.current !== null,
   };
 }
