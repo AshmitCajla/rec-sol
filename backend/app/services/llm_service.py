@@ -57,18 +57,18 @@ class LLMGateway:
     def _trip(self, provider: str, seconds: float = 30) -> None:
         self._unhealthy_until[provider] = time.monotonic() + seconds
 
-    async def _call_groq(self, messages, temperature) -> LLMResponse:
+    async def _call_groq(self, messages, temperature, max_tokens: int) -> LLMResponse:
         response = await self.groq_client.chat.completions.create(
-            model=self.settings.groq_model, messages=messages, temperature=temperature, max_tokens=2048,
+            model=self.settings.groq_model, messages=messages, temperature=temperature, max_tokens=max_tokens,
         )
         return LLMResponse(response.choices[0].message.content or "", "groq", self.settings.groq_model)
 
-    async def _call_openrouter(self, messages, temperature) -> LLMResponse:
+    async def _call_openrouter(self, messages, temperature, max_tokens: int) -> LLMResponse:
         response = await self.http_client.post(
             "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {self.settings.openrouter_api_key}"},
             json={"model": self.settings.openrouter_model, "messages": messages,
-                  "temperature": temperature, "max_tokens": 2048},
+                  "temperature": temperature, "max_tokens": max_tokens},
         )
         response.raise_for_status()
         data = response.json()
@@ -81,17 +81,18 @@ class LLMGateway:
         return LLMResponse(content, "mock", "mock-1")
 
     async def call(self, messages: list[dict], temperature: float = 0.7,
-                   _schema: type[BaseModel] | None = None) -> LLMResponse:
+                   _schema: type[BaseModel] | None = None, max_tokens: int | None = None) -> LLMResponse:
         """Raises ProviderBusy when global capacity is exhausted, LLMUnavailable when every provider fails."""
         started = time.monotonic()
         try:
-            return await self._call(messages, temperature, _schema)
+            return await self._call(messages, temperature, _schema, max_tokens or self.settings.llm_max_tokens)
         finally:
             timings = llm_timings.get()
             if timings is not None:
                 timings.append(time.monotonic() - started)
 
-    async def _call(self, messages: list[dict], temperature: float, _schema: type[BaseModel] | None) -> LLMResponse:
+    async def _call(self, messages: list[dict], temperature: float, _schema: type[BaseModel] | None,
+                    max_tokens: int) -> LLMResponse:
         async with self.limiter.slot(self.settings.llm_queue_timeout_seconds):
             if self.settings.llm_provider == "mock":
                 return await self._call_mock(messages, _schema)
@@ -102,7 +103,7 @@ class LLMGateway:
                 attempts.append(("openrouter", self._call_openrouter))
             for name, fn in attempts:
                 try:
-                    return await fn(messages, temperature)
+                    return await fn(messages, temperature, max_tokens)
                 except Exception as e:
                     status = getattr(getattr(e, "response", None), "status_code", None) or getattr(e, "status_code", None)
                     logger.warning(f"{name} call failed ({status}): {e}")
@@ -110,7 +111,8 @@ class LLMGateway:
             raise LLMUnavailable("All LLM providers unavailable")
 
     async def call_structured(
-        self, messages: list[dict], schema: type[BaseModel], temperature: float = 0.3, retries: int = 1
+        self, messages: list[dict], schema: type[BaseModel], temperature: float = 0.3, retries: int = 1,
+        max_tokens: int | None = None,
     ) -> tuple[BaseModel, LLMResponse]:
         messages = [dict(m) for m in messages]
         messages[-1]["content"] += (
@@ -119,7 +121,7 @@ class LLMGateway:
         )
         last_error = None
         for attempt in range(retries + 1):
-            response = await self.call(messages, temperature, _schema=schema)
+            response = await self.call(messages, temperature, _schema=schema, max_tokens=max_tokens)
             try:
                 return schema.model_validate_json(_extract_json(response.content)), response
             except (ValidationError, json.JSONDecodeError, ValueError) as e:

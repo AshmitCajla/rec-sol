@@ -15,6 +15,7 @@ import logging
 import re
 import uuid
 from sqlalchemy import select, func
+from app.config import get_settings
 from app.database import async_session
 from app.models import (
     Evaluation, EvaluationEvidence, Candidate, Interview, Conversation, Message,
@@ -252,6 +253,7 @@ async def evaluate_transcript(turns: list[dict], bp: dict, role: str) -> dict:
                 {"role": "user", "content": "Produce the evaluation."},
             ],
             schema=LLMFullEvaluation,
+            max_tokens=get_settings().llm_max_tokens_long,
             temperature=0.1,
         )
         provider, model = response.provider, response.model

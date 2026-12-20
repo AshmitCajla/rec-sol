@@ -42,6 +42,11 @@ class Settings(BaseSettings):
 
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
+    # Output budget per LLM call. Providers count the requested budget against per-minute token limits (Groq free
+    # tier: 8000 TPM), so interview turns keep a small budget and only long documents get the large one.
+    llm_max_tokens: int = 2048
+    # Blueprint drafts and evaluations need ~2-4k output tokens; 2048 truncated their JSON in production.
+    llm_max_tokens_long: int = 4096
 
     openrouter_api_key: str = ""
     openrouter_model: str = "google/gemma-4-31b-it:free"

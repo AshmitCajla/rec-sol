@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
+from app.config import get_settings
 from app.services.llm_service import llm_gateway
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,7 @@ async def generate_blueprint(role: str, criteria: list[str], weights: dict[str, 
                 )},
             ],
             schema=_GeneratedBlueprint,
+            max_tokens=get_settings().llm_max_tokens_long,
             temperature=0.4,
         )
         bank = [{**q.model_dump(), "max_time_seconds": 180, "weight": 1.0, "expected_answer": ""}
