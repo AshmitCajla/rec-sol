@@ -137,6 +137,14 @@ def job_context(interview) -> str:
         parts.append(f"Job description: {interview.description[:3000]}")
     if interview.assessment_expectations:
         parts.append(f"What a good candidate should show: {interview.assessment_expectations[:1500]}")
+    if interview.max_years_experience is not None:
+        parts.append(f"Experience ceiling: {interview.max_years_experience} years")
+    if interview.department:
+        parts.append(f"Department: {interview.department}")
+    from app.services.job_analysis import context_lines
+    plan = context_lines(getattr(interview, "job_analysis", None))
+    if plan:
+        parts.append(f"Approved assessment plan:\n{plan}")
     parts.append(f"Question difficulty: {DIFFICULTY_TARGET.get(interview.difficulty or 'medium')} on a 1-5 scale")
     return "\n".join(parts)
 

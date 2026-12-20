@@ -55,6 +55,17 @@ def _validation_errors(iv: Interview) -> list[str]:
                               iv.competency_descriptions or {})
 
 
+def _check_campaign_fields(iv: Interview) -> None:
+    from datetime import datetime, timezone
+    if (iv.min_years_experience is not None and iv.max_years_experience is not None
+            and iv.max_years_experience < iv.min_years_experience):
+        raise HTTPException(422, "Maximum experience must be at least the minimum experience")
+    if iv.deadline_at is not None and iv.deadline_at.tzinfo is None:
+        iv.deadline_at = iv.deadline_at.replace(tzinfo=timezone.utc)  # naive times are taken as UTC
+    if iv.deadline_at is not None and (iv.campaign_status or "draft") == "draft" and iv.deadline_at <= datetime.now(timezone.utc):
+        raise HTTPException(422, "The campaign deadline must be in the future")
+
+
 @router.post("", response_model=InterviewOut)
 async def create_interview(body: InterviewCreate, request: Request,
                            user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
@@ -73,7 +84,12 @@ async def create_interview(body: InterviewCreate, request: Request,
         optional_skills=body.optional_skills, min_years_experience=body.min_years_experience,
         difficulty=body.difficulty, assessment_expectations=body.assessment_expectations,
         blueprint_status="draft",
+        department=body.department, location=body.location, max_years_experience=body.max_years_experience,
+        interview_language=body.interview_language, deadline_at=body.deadline_at,
+        invite_ttl_days=body.invite_ttl_days, support_email=body.support_email,
+        report_recipients=body.report_recipients,
     )
+    _check_campaign_fields(interview)
     db.add(interview)
     await db.flush()
     await db.refresh(interview)
@@ -181,6 +197,7 @@ async def update_interview(interview_id: uuid.UUID, body: InterviewUpdate, reque
             updates["competency_weights"] = {w.competency: w.weight for w in body.competency_weights or []}
     for k, v in updates.items():
         setattr(interview, k, v)
+    _check_campaign_fields(interview)
     if touched_blueprint:
         # Edits never touch a published version: they become the next draft version. Candidates keep the
         # version they started on; new candidates get the current published version until this is approved.

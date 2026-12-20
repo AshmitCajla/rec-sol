@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import engine
 from app.redis_client import get_redis, close_redis
-from app.routers import auth, interviews, candidates, evaluations, dashboard, recordings, org
+from app.routers import auth, interviews, candidates, evaluations, dashboard, recordings, org, campaigns, imports, review
 from app.websocket import interview_ws
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -23,6 +23,10 @@ async def lifespan(app: FastAPI):
     from app.services.email_service import deliver
     register_local_handler("resume", process_resume_upload)
     register_local_handler("email", deliver)
+    from app.services.candidate_import import run_import_job
+    from app.services.campaign import run_campaign_job
+    register_local_handler("import", run_import_job)
+    register_local_handler("campaign", run_campaign_job)
     yield
     await close_redis()
     await engine.dispose()
@@ -70,6 +74,9 @@ app.include_router(evaluations.router)
 app.include_router(dashboard.router)
 app.include_router(recordings.router)
 app.include_router(org.router)
+app.include_router(campaigns.router)
+app.include_router(imports.router)
+app.include_router(review.router)
 app.include_router(interview_ws.router)
 
 
@@ -115,6 +122,13 @@ def _require_metrics_access(request: Request) -> None:
         raise HTTPException(401, "Metrics token required")
 
 
+async def _ops_summary() -> dict:
+    from app.services.observability import failure_summary
+    from app.database import async_session
+    async with async_session() as db:
+        return await failure_summary(db, hours=24)
+
+
 @app.get("/api/metrics")
 async def metrics(request: Request):
     _require_metrics_access(request)
@@ -133,6 +147,9 @@ async def metrics(request: Request):
         "evaluation_queue_depth": await queue_depth(),
         "resume_queue_depth": await jobs.depth("resume"),
         "email_queue_depth": await jobs.depth("email"),
+        "import_queue_depth": await jobs.depth("import"),
+        "campaign_queue_depth": await jobs.depth("campaign"),
+        "operations_24h": await _ops_summary(),
         "db_pool": {"size": pool.size(), "checked_out": pool.checkedout(), "overflow": pool.overflow()},
         "stt_slots_in_use": await stt_service.limiter.in_use(),
         "tts_slots_in_use": await tts_service.limiter.in_use(),

@@ -122,6 +122,16 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_starttls: bool = True
     app_base_url: str = "http://localhost:3000"  # used to build links in emails
+    # Global outgoing-email ceiling (all workers, via Redis). Keep it under your SMTP provider's limit; 0 = no limit.
+    email_max_per_minute: int = 120
+    # Campaign automation (jobs worker): invitation expiry, deadlines, automatic summary reports.
+    campaign_tick_seconds: int = 300
+    # Report automatically once every invited candidate has finished/withdrawn/expired, or when the deadline passes.
+    campaign_auto_report: bool = True
+    # Spreadsheet imports: the uploaded file is deleted when the import finishes, or after this many hours if the
+    # recruiter never confirms it. Row-level values (for the error report) are purged after IMPORT_ROWS_RETENTION_DAYS.
+    import_file_retention_hours: int = 48
+    import_rows_retention_days: int = 30
     trust_proxy_headers: bool = False
     trusted_proxy_hops: int = 1  # proxies we run in front of the app; the client IP is that many entries from the right
 

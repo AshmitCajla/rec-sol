@@ -76,7 +76,31 @@ SENIORITY = "^(intern|junior|mid|senior|staff|principal)$"
 DIFFICULTY = "^(easy|medium|hard)$"
 
 
+LANGUAGE = "^(en-IN|en-US|en-GB)$"
+
+
+def _valid_emails(values):
+    import re
+    if values is None:
+        return values
+    out = []
+    for v in values:
+        v = (v or "").strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
+            raise ValueError(f"'{v}' is not a valid email address")
+        out.append(v)
+    return out
+
+
 class JobFields(BaseModel):
+    department: str | None = Field(default=None, max_length=255)
+    location: str | None = Field(default=None, max_length=255)
+    max_years_experience: int | None = Field(default=None, ge=0, le=50)
+    interview_language: str = Field(default="en-IN", pattern=LANGUAGE)
+    deadline_at: datetime | None = None
+    invite_ttl_days: int | None = Field(default=None, ge=1, le=60)
+    support_email: str | None = Field(default=None, max_length=255)
+    report_recipients: list[str] = Field(default=[], max_length=10)
     description: str | None = Field(default=None, max_length=20000)
     seniority: str | None = Field(default=None, pattern=SENIORITY)
     required_skills: list[str] = Field(default=[], max_length=50)
@@ -84,6 +108,16 @@ class JobFields(BaseModel):
     min_years_experience: int | None = Field(default=None, ge=0, le=50)
     difficulty: str = Field(default="medium", pattern=DIFFICULTY)
     assessment_expectations: str | None = Field(default=None, max_length=5000)
+
+    @field_validator("report_recipients")
+    @classmethod
+    def _recipients(cls, v):
+        return _valid_emails(v)
+
+    @field_validator("support_email")
+    @classmethod
+    def _support(cls, v):
+        return _valid_emails([v])[0] if v else v
 
 
 class InterviewCreate(JobFields):
@@ -132,6 +166,18 @@ class InterviewOut(BaseModel):
     required_coverage: float = 0.6
     proctoring_mode: str = "standard"
     question_mode: str = "adaptive"
+    department: str | None = None
+    location: str | None = None
+    max_years_experience: int | None = None
+    interview_language: str = "en-IN"
+    deadline_at: datetime | None = None
+    invite_ttl_days: int | None = None
+    support_email: str | None = None
+    report_recipients: list = []
+    job_analysis: dict = {}
+    campaign_status: str = "draft"
+    launched_at: datetime | None = None
+    closed_at: datetime | None = None
     created_at: datetime
     share_link: str | None = None
     candidate_count: int = 0
@@ -159,6 +205,24 @@ class InterviewUpdate(BaseModel):
     status: InterviewStatus | None = None
     proctoring_mode: str | None = Field(default=None, pattern="^(strict|standard|off)$")
     question_mode: str | None = Field(default=None, pattern="^(adaptive|standardized)$")
+    department: str | None = Field(default=None, max_length=255)
+    location: str | None = Field(default=None, max_length=255)
+    max_years_experience: int | None = Field(default=None, ge=0, le=50)
+    interview_language: str | None = Field(default=None, pattern=LANGUAGE)
+    deadline_at: datetime | None = None
+    invite_ttl_days: int | None = Field(default=None, ge=1, le=60)
+    support_email: str | None = Field(default=None, max_length=255)
+    report_recipients: list[str] | None = Field(default=None, max_length=10)
+
+    @field_validator("report_recipients")
+    @classmethod
+    def _recipients(cls, v):
+        return _valid_emails(v)
+
+    @field_validator("support_email")
+    @classmethod
+    def _support(cls, v):
+        return _valid_emails([v])[0] if v else v
 
 
 class CandidateCreate(BaseModel):
@@ -198,6 +262,13 @@ class CandidateOut(BaseModel):
     invited_at: datetime | None = None
     scheduled_for: datetime | None = None
     blueprint_version_id: uuid.UUID | None = None
+    phone: str | None = None
+    college: str | None = None
+    experience_label: str | None = None
+    experience_years: float | None = None
+    source: str = "manual"
+    link_opened_at: datetime | None = None
+    expired_at: datetime | None = None
     resume_profile: dict = {}
     model_config = {"from_attributes": True}
 

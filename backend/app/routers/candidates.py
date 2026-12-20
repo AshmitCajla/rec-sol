@@ -16,7 +16,9 @@ from app.models import (
     CandidateStatus, ConversationState, InterviewStatus, ProctoringViolation, UserRole,
     ResumeUpload, EmailMessage,
 )
-from app.services.email_service import invitation_email, queue_email, recent_email_exists
+from app.services.email_service import queue_email, recent_email_exists
+from app.services import email_templates
+from app.services.campaign import invite_expiry
 from app.services.jobs import enqueue, ensure_capacity
 from app.services.proctoring import EVENT_TYPES, policy as proctoring_policy
 from app.services.pipeline import set_stage, STAGES
@@ -70,9 +72,9 @@ async def _conversation(db: AsyncSession, candidate_id) -> Conversation:
 
 async def _new_candidate(db: AsyncSession, interview_id, name: str, email: str, **extra) -> tuple[Candidate, str]:
     invite_token = secrets.token_urlsafe(32)
+    extra.setdefault("invite_expires_at", _invite_expiry())
     candidate = Candidate(interview_id=interview_id, name=name, email=email or None,
-                          invite_token_hash=hash_token(invite_token), invite_expires_at=_invite_expiry(),
-                          session_epoch=0, **extra)
+                          invite_token_hash=hash_token(invite_token), session_epoch=0, **extra)
     db.add(candidate)
     await db.flush()
     conv = Conversation(candidate_id=candidate.id, state=ConversationState.CREATED)
@@ -136,8 +138,10 @@ async def _candidate_by_invite(db: AsyncSession, invite_token: str) -> tuple[Can
         raise HTTPException(404, "Invite not found")
     if candidate.invite_expires_at and candidate.invite_expires_at < datetime.now(timezone.utc):
         raise HTTPException(410, "This invitation has expired. Please ask the recruiter for a new link.")
-    if candidate.status in (CandidateStatus.COMPLETED, CandidateStatus.EXPIRED):
+    if candidate.status == CandidateStatus.COMPLETED:
         raise HTTPException(400, "This interview has already been completed")
+    if candidate.status == CandidateStatus.EXPIRED:
+        raise HTTPException(410, "This invitation has expired. Please ask the recruiter for a new link.")
     if candidate.status == CandidateStatus.WITHDRAWN:
         raise HTTPException(410, "This interview was ended at your request and cannot be restarted. "
                                  "Please contact the recruiter if you would like another attempt.")
@@ -151,6 +155,9 @@ async def _candidate_by_invite(db: AsyncSession, invite_token: str) -> tuple[Can
 @router.get("/candidates/by-invite/{invite_token}", dependencies=[Depends(rate_limit("invite_lookup", 30))])
 async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(get_db)):
     candidate, interview = await _candidate_by_invite(db, invite_token)
+    if candidate.link_opened_at is None:
+        # Measured server-side when the personal link is actually opened (no tracking pixels).
+        candidate.link_opened_at = datetime.now(timezone.utc)
     return {
         "candidate_name": candidate.name, "candidate_email": candidate.email or "",
         "has_resume": bool(candidate.resume_text), "resuming": candidate.status == CandidateStatus.IN_PROGRESS,
@@ -161,6 +168,7 @@ async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(
 @router.post("/candidates/by-invite/{invite_token}/session", dependencies=[Depends(rate_limit("invite_session", 20))])
 async def start_invite_session(invite_token: str, db: AsyncSession = Depends(get_db)):
     candidate, interview = await _candidate_by_invite(db, invite_token)
+    candidate.link_opened_at = candidate.link_opened_at or datetime.now(timezone.utc)
     conv = await _conversation(db, candidate.id)
     if conv.state in (ConversationState.WITHDRAWN, ConversationState.DECLINED):
         raise HTTPException(410, "This interview was ended at your request and cannot be restarted. "
@@ -489,7 +497,7 @@ class BulkInvitationRequest(BaseModel):
     scheduled_for: datetime | None = None
 
 
-INVITABLE = {"reviewed", "invited", "scheduled"}
+INVITABLE = {"reviewed", "invited", "scheduled", "expired"}
 
 
 async def _issue_invite(db, candidate: Candidate, interview: Interview, user: User, request: Request, *,
@@ -515,7 +523,9 @@ async def _issue_invite(db, candidate: Candidate, interview: Interview, user: Us
     token = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     candidate.invite_token_hash = hash_token(token)
-    candidate.invite_expires_at = _invite_expiry()
+    candidate.invite_expires_at = invite_expiry(interview, now)
+    if candidate.status == CandidateStatus.EXPIRED:
+        candidate.status, candidate.expired_at = CandidateStatus.PENDING, None
     candidate.session_epoch = (candidate.session_epoch or 0) + 1
     await sessions.revoke(candidate.id)
     if candidate.stage != "in_progress":
@@ -526,13 +536,21 @@ async def _issue_invite(db, candidate: Candidate, interview: Interview, user: Us
     path = f"/interview/invite/{token}"
     email = None
     if send_email:
-        subject, body = invitation_email(candidate.name, interview.role, interview.company,
-                                         interview.time_budget_minutes, candidate.invite_expires_at,
-                                         candidate.scheduled_for, reminder)
-        email = queue_email(db, org_id=interview.org_id, candidate_id=candidate.id,
+        from app.models import Organization
+        from app.services.recordings import retention_days
+        org = (await db.execute(select(Organization).where(Organization.id == interview.org_id))).scalar_one_or_none()
+        subject, body, html = email_templates.invitation(
+            candidate_name=candidate.name, role=interview.role, company=interview.company,
+            minutes=interview.time_budget_minutes or 30, expires=candidate.invite_expires_at,
+            deadline=interview.deadline_at,
+            proctoring_mode="off" if candidate.proctoring_accommodation else interview.proctoring_mode,
+            recording_enabled=get_settings().recording_enabled, retention_days=retention_days(org),
+            support_email=interview.support_email, reminder=reminder, scheduled_for=candidate.scheduled_for)
+        email = queue_email(db, org_id=interview.org_id, candidate_id=candidate.id, interview_id=interview.id,
                             kind="reminder" if reminder else "invitation", to_email=candidate.email,
-                            subject=subject, body=body, link=f"{get_settings().app_base_url}{path}",
-                            created_by=user.id)
+                            subject=subject, body=body, html=html, link=f"{get_settings().app_base_url}{path}",
+                            created_by=user.id,
+                            idempotency_key=f"{'reminder' if reminder else 'invite'}:{candidate.id}:{candidate.session_epoch}")
         await db.flush()
     audit(db, user, "candidate_reminder_sent" if reminder else "candidate_invited", "candidate", candidate.id,
           {"email": bool(send_email), "expires_at": candidate.invite_expires_at.isoformat(),
@@ -601,6 +619,7 @@ async def add_candidate_manually(
     _interview_open(interview)
     candidate, invite_token = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip(),
                                                    profile_verified_at=datetime.now(timezone.utc),
+                                                   invite_expires_at=invite_expiry(interview),
                                                    stage="invited", invited_at=datetime.now(timezone.utc))
     audit(db, user, "candidate_added", "candidate", candidate.id,
           {"invite_expires_at": candidate.invite_expires_at.isoformat()}, request)

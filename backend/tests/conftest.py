@@ -43,8 +43,8 @@ from app.main import app  # noqa: E402
 from app.database import engine  # noqa: E402
 from app.redis_client import get_redis  # noqa: E402
 
-TABLES = ["consent_records", "team_invitations", "recording_chunks", "recording_segments", "assessment_overrides", "turn_metrics", "email_messages", "resume_uploads", "recruiter_reviews", "evaluation_evidence", "evaluations", "proctoring_violations", "messages",
-          "conversations", "candidates", "candidate_batches", "audit_logs", "blueprint_versions", "interviews", "users",
+TABLES = ["campaign_reports", "candidate_decisions", "candidate_notes", "candidate_import_rows", "import_attachments", "consent_records", "team_invitations", "recording_chunks", "recording_segments", "assessment_overrides", "turn_metrics", "email_messages", "resume_uploads", "recruiter_reviews", "evaluation_evidence", "evaluations", "proctoring_violations", "messages",
+          "conversations", "candidates", "candidate_imports", "candidate_batches", "audit_logs", "blueprint_versions", "interviews", "users",
           "organizations"]
 
 
