@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     llm_request_timeout_seconds: float = 30.0
 
     groq_api_key: str = ""
-    groq_model: str = "qwen/qwen3.8-27b"
+    groq_model: str = "openai/gpt-oss-120b"
 
     openrouter_api_key: str = ""
     openrouter_model: str = "google/gemma-4-31b-it:free"
