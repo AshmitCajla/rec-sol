@@ -489,6 +489,23 @@ class TeamInvitation(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class InterviewTemplate(Base):
+    """A reusable blueprint and settings. Jobs created from it get a copy: editing a template never changes an
+    existing interview, its published versions or any completed evaluation."""
+    __tablename__ = "interview_templates"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
+    name = Column(String(200), nullable=False)
+    description = Column(Text)
+    payload = Column(JSONB, nullable=False, default=dict)
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    source_interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id", ondelete="SET NULL"))
+    archived_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class AppState(Base):
     """Deployment-wide facts that must survive restarts, e.g. the fingerprint of the media encryption key."""
     __tablename__ = "app_state"

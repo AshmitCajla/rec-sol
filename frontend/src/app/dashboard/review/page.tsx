@@ -553,13 +553,14 @@ function ReviewContent() {
                   <th className="p-3">Overall</th>
                   <th className="p-3">Coverage</th>
                   <th className="p-3 text-left">Strengths</th>
+                  <th className="p-3 text-left">Weak (1–2)</th>
                   <th className="p-3 text-left">No evidence for</th>
                   <th className="p-3">AI</th>
                   <th className="p-3">Decision</th>
                 </tr>
               </thead>
               <tbody>
-                {comparison.candidates.map((row) => (
+                {comparison.candidates.flatMap((row) => [
                   <tr key={row.candidate_id} onClick={() => setSelected(row.candidate_id)}
                     className={`border-b cursor-pointer hover:bg-muted/40 ${selected === row.candidate_id ? "bg-primary/5" : ""}`}>
                     <td className="p-3 font-medium">
@@ -585,11 +586,30 @@ function ReviewContent() {
                     </td>
                     <td className={`p-3 text-center ${row.assessment_complete ? "" : "text-amber-600"}`}>{Math.round((row.coverage ?? 0) * 100)}%</td>
                     <td className="p-3 text-xs capitalize">{row.strengths?.map(pretty).join(", ") || "—"}</td>
+                    <td className="p-3 text-xs capitalize">{row.weaknesses?.map(pretty).join(", ") || "—"}</td>
                     <td className="p-3 text-xs capitalize text-muted-foreground">{row.missing_evidence?.map(pretty).join(", ") || "—"}</td>
                     <td className="p-3 text-center text-xs">{REC[row.recruiter_recommendation || row.recommendation || ""]?.label || "—"}{row.recruiter_recommendation ? " *" : ""}</td>
                     <td className="p-3 text-center text-xs capitalize">{row.decision || "—"}</td>
-                  </tr>
-                ))}
+                  </tr>,
+                  ...(selected === row.candidate_id ? [
+                  <tr key={`${row.candidate_id}-evidence`} className="border-b bg-primary/5">
+                    <td colSpan={competencies.length + 8} className="px-3 pb-3">
+                      <p className="text-[11px] font-medium text-muted-foreground mb-1">Evidence behind {row.name}&apos;s scores (the candidate&apos;s own words)</p>
+                      <ul className="grid gap-1 sm:grid-cols-2 text-xs">
+                        {competencies.map((c) => {
+                          const s = row.scores[c];
+                          return (
+                            <li key={c}><span className="capitalize font-medium">{pretty(c)}:</span>{" "}
+                              {s?.evidence_quote ? <q className="italic">{s.evidence_quote}</q>
+                                : <span className="text-muted-foreground">{s?.status === "not_assessed" || !s ? "not assessed: no score given" : "no verified quote"}</span>}
+                              {s?.missing_concepts?.length ? <span className="text-muted-foreground"> · missing: {s.missing_concepts.slice(0, 3).join(", ")}</span> : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </td>
+                  </tr>] : []),
+                ])}
               </tbody>
             </table>
             <p className="px-4 py-2 text-[11px] text-muted-foreground">

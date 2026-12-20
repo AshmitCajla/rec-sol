@@ -94,16 +94,23 @@ def _safe(v) -> str:
 
 
 @router.get("/interviews/{interview_id}/candidates/export")
-async def export_candidates(interview_id: uuid.UUID, request: Request, user: User = Depends(get_current_user),
-                            db: AsyncSession = Depends(get_db)):
+async def export_candidates(interview_id: uuid.UUID, request: Request, ids: str | None = None,
+                            user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """CSV of the job's candidates; `ids` (comma-separated) limits it to a selection."""
     interview = await get_org_interview(interview_id, user, db)
     latest = (select(Evaluation.candidate_id, func.max(Evaluation.version).label("v"))
               .where(Evaluation.interview_id == interview.id).group_by(Evaluation.candidate_id).subquery())
     evals = {e.candidate_id: e for e in (await db.execute(
         select(Evaluation).join(latest, (Evaluation.candidate_id == latest.c.candidate_id)
                                 & (Evaluation.version == latest.c.v)))).scalars()}
-    cands = (await db.execute(select(Candidate).where(Candidate.interview_id == interview.id)
-                              .order_by(Candidate.created_at))).scalars().all()
+    q = select(Candidate).where(Candidate.interview_id == interview.id)
+    if ids:
+        try:
+            wanted = [uuid.UUID(x) for x in ids.split(",")[:1000] if x.strip()]
+        except ValueError:
+            raise HTTPException(422, "ids must be candidate ids")
+        q = q.where(Candidate.id.in_(wanted))
+    cands = (await db.execute(q.order_by(Candidate.created_at))).scalars().all()
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["Name", "Email", "Phone", "Experience (years)", "College", "Stage", "Invited", "Started", "Completed",

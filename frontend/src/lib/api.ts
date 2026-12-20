@@ -199,6 +199,13 @@ export interface InviteResult {
   email_status: string | null;
 }
 
+export interface InterviewTemplate {
+  id: string; name: string; description: string | null; version: number; role: string | null; seniority: string | null;
+  time_budget_minutes: number | null; question_mode: string | null; language: string | null; questions: number;
+  competencies: string[]; payload: Record<string, unknown>; source_interview_id: string | null;
+  created_at: string | null; updated_at: string | null;
+}
+
 export interface ReminderRules {
   enabled: boolean; first_after_hours: number; every_hours: number; max_reminders: number;
   deadline_hours_before: number | null; include_started: boolean;
@@ -591,9 +598,21 @@ export const api = {
   }>(`/api/candidates/${candidateId}/resume`),
   inviteCandidate: (candidateId: string, data: { send_email?: boolean; scheduled_for?: string | null; reminder?: boolean }) =>
     request<InviteResult>(`/api/candidates/${candidateId}/invitations`, { method: "POST", body: data }),
-  bulkInvite: (interviewId: string, candidateIds: string[], scheduledFor?: string | null) =>
+  bulkInvite: (interviewId: string, candidateIds: string[], scheduledFor?: string | null, reminder = false) =>
     request<{ queued: number; skipped: number; results: Array<{ candidate_id: string; name?: string; status: string; reason?: string }> }>(
-      `/api/interviews/${interviewId}/invitations`, { method: "POST", body: { candidate_ids: candidateIds, scheduled_for: scheduledFor || null } }),
+      `/api/interviews/${interviewId}/invitations`, { method: "POST", body: { candidate_ids: candidateIds, scheduled_for: scheduledFor || null, reminder } }),
+  bulkDecision: (interviewId: string, candidateIds: string[], decision: "advance" | "hold" | "reject", feedback: string, confirm = false) =>
+    request<{ updated: number; skipped: number; results: Array<{ candidate_id: string; name?: string; status: string; reason?: string; stage?: string }> }>(
+      `/api/interviews/${interviewId}/decisions`, { method: "POST", body: { candidate_ids: candidateIds, decision, feedback, confirm } }),
+  listTemplates: () => request<InterviewTemplate[]>("/api/templates"),
+  createTemplate: (data: { name: string; description?: string; interview_id?: string; payload?: Record<string, unknown> }) =>
+    request<InterviewTemplate>("/api/templates", { method: "POST", body: data }),
+  updateTemplate: (id: string, data: { name?: string; description?: string | null; interview_id?: string; payload?: Record<string, unknown> }) =>
+    request<InterviewTemplate>(`/api/templates/${id}`, { method: "PATCH", body: data }),
+  duplicateTemplate: (id: string) => request<InterviewTemplate>(`/api/templates/${id}/duplicate`, { method: "POST" }),
+  archiveTemplate: (id: string) => request<{ status: string }>(`/api/templates/${id}`, { method: "DELETE" }),
+  interviewFromTemplate: (id: string, data: { title: string; company?: string; role?: string; location?: string; expires_at?: string }) =>
+    request<Interview>(`/api/templates/${id}/interviews`, { method: "POST", body: data }),
   candidateEmails: (candidateId: string) => request<EmailRecord[]>(`/api/candidates/${candidateId}/emails`),
   listBatches: (interviewId: string) =>
     request<Array<{ id: string; name: string; source: string; created_at: string; candidate_count: number }>>(
@@ -631,8 +650,8 @@ export const api = {
       candidates: Array<{ row: number; candidate_id: string; name: string }>;
     }>(`/api/interviews/${interviewId}/imports/commit`, { method: "POST", body: form });
   },
-  exportCandidates: async (interviewId: string): Promise<{ blob: Blob; filename: string }> => {
-    const res = await authedFetch(`/api/interviews/${interviewId}/candidates/export`);
+  exportCandidates: async (interviewId: string, ids?: string[]): Promise<{ blob: Blob; filename: string }> => {
+    const res = await authedFetch(`/api/interviews/${interviewId}/candidates/export${ids?.length ? `?ids=${ids.join(",")}` : ""}`);
     const cd = res.headers.get("content-disposition") || "";
     return { blob: await res.blob(), filename: /filename="([^"]+)"/.exec(cd)?.[1] || "candidates.csv" };
   },
@@ -670,10 +689,10 @@ export const api = {
         recommendation: string | null; decision: string | null; rubric_version: string | null; current_rubric: boolean;
         assessment_complete?: boolean; blueprint_version?: number | null; flags?: string[];
         adjusted_overall_score?: number | null; recruiter_recommendation?: string | null;
-        strengths?: string[]; missing_evidence?: string[];
+        strengths?: string[]; missing_evidence?: string[]; weaknesses?: string[];
         scores: Record<string, {
           score: number | null; status: string; confidence: string; verified_quotes?: number; attempts?: number | null;
-          missing_concepts?: string[]; adjusted_score?: number | null;
+          missing_concepts?: string[]; adjusted_score?: number | null; evidence_quote?: string | null;
         }>;
       }>;
     }>(`/api/interviews/${interviewId}/comparison`),

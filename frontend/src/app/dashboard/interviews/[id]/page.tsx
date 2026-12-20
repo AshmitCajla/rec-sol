@@ -219,6 +219,21 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
     load().catch((e) => setMessage({ text: e.message, error: true }));
   }, [load]);
 
+  const saveAsTemplate = async () => {
+    if (!interview) return;
+    const name = window.prompt("Template name", interview.role || interview.title);
+    if (!name || !name.trim()) return;
+    await run(async () => {
+      const existing = (await api.listTemplates()).find((t) => t.name.toLowerCase() === name.trim().toLowerCase());
+      if (existing) {
+        if (!window.confirm(`A template called “${existing.name}” exists. Replace its content with this job's current blueprint and settings? Jobs created from it earlier are not changed.`)) return;
+        await api.updateTemplate(existing.id, { interview_id: interview.id });
+      } else {
+        await api.createTemplate({ name: name.trim(), interview_id: interview.id });
+      }
+    }, "Saved as a template. Find it under Templates.");
+  };
+
   const run = async (fn: () => Promise<unknown>, done?: string) => {
     setBusy(true);
     setMessage(null);
@@ -266,19 +281,26 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
         </div>
       </nav>
 
-      <div className="max-w-5xl mx-auto px-6 py-8 space-y-6">
-        <div className="flex items-start justify-between gap-6">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold">{interview.title}</h1>
             <p className="text-muted-foreground text-sm mt-1">
               {interview.role}{interview.company ? ` at ${interview.company}` : ""}{interview.seniority ? ` · ${interview.seniority}` : ""} · {interview.time_budget_minutes} min · {interview.difficulty} · proctoring: {interview.proctoring_mode}
             </p>
+            {(interview.department || interview.location || interview.expires_at) && (
+              <p className="text-muted-foreground text-xs mt-1">
+                {[interview.department, interview.location, interview.expires_at && `Deadline ${new Date(interview.expires_at).toLocaleString()}`].filter(Boolean).join(" · ")}
+              </p>
+            )}
           </div>
           <div className="flex flex-col items-end gap-1">
             <span className={`rounded-full px-3 py-1 text-xs font-medium ${STATUS[status].style}`}>
               {STATUS[status].label}{published ? ` · v${interview.current_blueprint_version}` : ""}
             </span>
             {interview.blueprint_has_draft_changes && <span className="text-xs text-amber-600">Unpublished changes (v{nextVersion} draft)</span>}
+            {interview.status !== "active" && <span className="text-xs text-amber-600">Campaign closed</span>}
+            <button onClick={saveAsTemplate} disabled={busy} className="text-xs text-muted-foreground underline-offset-2 hover:underline disabled:opacity-50">Save as template</button>
           </div>
         </div>
 

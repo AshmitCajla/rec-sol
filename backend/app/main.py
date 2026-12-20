@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import engine
 from app.redis_client import get_redis, close_redis
-from app.routers import auth, interviews, candidates, evaluations, dashboard, recordings, org, imports, reports
+from app.routers import auth, interviews, candidates, evaluations, dashboard, recordings, org, imports, reports, templates
 from app.websocket import interview_ws
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -75,6 +75,7 @@ async def limit_body_size(request: Request, call_next):
 app.include_router(auth.router)
 app.include_router(interviews.router)
 app.include_router(imports.router)
+app.include_router(templates.router)
 app.include_router(reports.router)
 app.include_router(candidates.router)
 app.include_router(evaluations.router)

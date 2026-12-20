@@ -6,7 +6,7 @@ import { auth } from "@/lib/api";
 
 const LINKS: Array<[string, string]> = [
   ["/dashboard", "Overview"], ["/dashboard/people", "Candidates"], ["/dashboard/candidates", "Manage by job"],
-  ["/dashboard/settings", "Settings"],
+  ["/dashboard/templates", "Templates"], ["/dashboard/settings", "Settings"],
 ];
 
 /** Top navigation for recruiter pages that do not have their own header. */

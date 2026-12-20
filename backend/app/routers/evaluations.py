@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from pydantic import BaseModel, Field
 from app.auth import get_current_user, get_org_candidate, get_org_interview, audit
 from app.database import get_db
 from app.models import (
@@ -100,6 +101,17 @@ async def list_evaluations(interview_id: uuid.UUID, user: User = Depends(get_cur
 
 
 STRENGTH_MIN_SCORE = 4
+WEAKNESS_MAX_SCORE = 2
+
+
+def _first_quote(quotes) -> str | None:
+    """The first verified quote (the candidate's own words), shortened, so a score is never shown without it."""
+    for q in quotes or []:
+        text = q.get("quote") if isinstance(q, dict) else q
+        if isinstance(text, str) and text.strip():
+            text = text.strip()
+            return text if len(text) <= 180 else text[:177] + "..."
+    return None
 
 
 @router.get("/interviews/{interview_id}/comparison")
@@ -138,6 +150,7 @@ async def compare_candidates(interview_id: uuid.UUID, user: User = Depends(get_c
                 "score": e.score, "status": e.status, "confidence": e.confidence.value,
                 "verified_quotes": len(e.evidence_quotes or []), "attempts": e.attempts,
                 "missing_concepts": list(e.missing_concepts or [])[:5],
+                "evidence_quote": _first_quote(e.evidence_quotes),
                 "adjusted_score": adj["score"] if adj and adj["overridden"] else None,
             }
         if ev.blueprint_version_id is not None:
@@ -159,6 +172,8 @@ async def compare_candidates(interview_id: uuid.UUID, user: User = Depends(get_c
             "strengths": [e.competency for e in ev.evidence
                           if e.status == "assessed" and (e.score or 0) >= STRENGTH_MIN_SCORE],
             "missing_evidence": [e.competency for e in ev.evidence if e.status != "assessed"],
+            "weaknesses": [e.competency for e in ev.evidence
+                           if e.status == "assessed" and e.score is not None and e.score <= WEAKNESS_MAX_SCORE],
             "scores": scores,
         })
     rows.sort(key=lambda r: r["name"].lower())
@@ -205,6 +220,62 @@ async def add_recruiter_review(evaluation_id: uuid.UUID, body: RecruiterReviewCr
     await db.flush()
     await db.refresh(review)
     return review
+
+
+class BulkDecision(BaseModel):
+    candidate_ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    decision: str = Field(pattern="^(advance|hold|reject)$")
+    feedback: str = Field(min_length=1, max_length=10000)  # the reason, kept on every candidate's review
+    confirm: bool = False  # rejecting is a decision about people: the client must confirm it explicitly
+
+
+@router.post("/interviews/{interview_id}/decisions")
+async def bulk_decision(interview_id: uuid.UUID, body: BulkDecision, request: Request,
+                        user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Shortlist (advance), hold or reject many candidates at once, each exactly as a single review would.
+
+    Only candidates with an evaluation can be decided (the decision is recorded as a recruiter review on their
+    latest evaluation, with the reason). Each candidate is handled independently; skipped ones say why.
+    """
+    if body.decision == "reject" and not body.confirm:
+        raise HTTPException(422, "Rejecting candidates must be confirmed (confirm: true)")
+    interview = await get_org_interview(interview_id, user, db)
+    candidates = {c.id: c for c in (await db.execute(select(Candidate).where(
+        Candidate.id.in_(body.candidate_ids), Candidate.interview_id == interview.id))).scalars().all()}
+    latest: dict = {}
+    for ev in (await db.execute(select(Evaluation).where(Evaluation.candidate_id.in_(list(candidates)))
+                                .order_by(Evaluation.candidate_id, Evaluation.version.desc()))).scalars().all():
+        latest.setdefault(ev.candidate_id, ev)
+    results = []
+    for cid in body.candidate_ids:
+        c = candidates.get(cid)
+        if c is None:
+            results.append({"candidate_id": str(cid), "status": "skipped", "reason": "Not in this interview"})
+            continue
+        ev = latest.get(cid)
+        if ev is None:
+            results.append({"candidate_id": str(cid), "name": c.name, "status": "skipped",
+                            "reason": "No evaluation yet: review the interview before deciding"})
+            continue
+        try:
+            async with db.begin_nested():
+                if c.stage == "completed":
+                    set_stage(c, "evaluated")
+                set_stage(c, DECISION_TO_STAGE[body.decision])
+                db.add(RecruiterReview(evaluation_id=ev.id, reviewer_id=user.id, decision=body.decision,
+                                       feedback=body.feedback))
+                audit(db, user, "recruiter_review_added", "evaluation", ev.id,
+                      {"decision": body.decision, "bulk": True,
+                       "ai_recommendation": ev.overall_recommendation.value if ev.overall_recommendation else None},
+                      request)
+            results.append({"candidate_id": str(cid), "name": c.name, "status": "updated", "stage": c.stage})
+        except HTTPException as e:
+            results.append({"candidate_id": str(cid), "name": c.name, "status": "skipped", "reason": e.detail})
+    updated = sum(r["status"] == "updated" for r in results)
+    audit(db, user, "bulk_decision", "interview", interview.id,
+          {"decision": body.decision, "updated": updated, "skipped": len(results) - updated}, request)
+    await db.flush()
+    return {"updated": updated, "skipped": len(results) - updated, "results": results}
 
 
 @router.get("/evaluations/{evaluation_id}/reviews", response_model=list[RecruiterReviewOut])

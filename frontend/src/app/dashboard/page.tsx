@@ -137,6 +137,7 @@ export default function DashboardPage() {
               <Link href="/dashboard" className="px-3 py-1.5 rounded-md bg-muted text-foreground">Overview</Link>
               <Link href="/dashboard/people" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Candidates</Link>
               <Link href="/dashboard/candidates" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Manage by job</Link>
+              <Link href="/dashboard/templates" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Templates</Link>
               <Link href="/dashboard/settings" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Settings</Link>
               <Link href="/architecture" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Architecture</Link>
             </div>
@@ -153,7 +154,7 @@ export default function DashboardPage() {
           </div>
         </div>
         <div className="md:hidden flex gap-1 overflow-x-auto px-4 pb-2 text-sm">
-          {([["/dashboard", "Overview"], ["/dashboard/people", "Candidates"], ["/dashboard/candidates", "Manage by job"], ["/dashboard/settings", "Settings"]] as const).map(([href, label]) => (
+          {([["/dashboard", "Overview"], ["/dashboard/people", "Candidates"], ["/dashboard/candidates", "Manage by job"], ["/dashboard/templates", "Templates"], ["/dashboard/settings", "Settings"]] as const).map(([href, label]) => (
             <Link key={href} href={href} className={`shrink-0 px-3 py-1.5 rounded-md ${href === "/dashboard" ? "bg-muted text-foreground" : "text-muted-foreground"}`}>{label}</Link>
           ))}
         </div>

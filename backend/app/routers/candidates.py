@@ -493,6 +493,7 @@ class InvitationRequest(BaseModel):
 class BulkInvitationRequest(BaseModel):
     candidate_ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
     scheduled_for: datetime | None = None
+    reminder: bool = False  # bulk reminder: only candidates already invited who have not started
 
 
 INVITABLE = {"reviewed", "invited", "scheduled"}
@@ -580,7 +581,8 @@ async def bulk_invite(interview_id: uuid.UUID, body: BulkInvitationRequest, requ
             results.append({"candidate_id": str(cid), "status": "skipped", "reason": "Not in this interview"})
             continue
         try:
-            r = await _issue_invite(db, c, interview, user, request, send_email=True, scheduled_for=body.scheduled_for)
+            r = await _issue_invite(db, c, interview, user, request, send_email=True, scheduled_for=body.scheduled_for,
+                                    reminder=body.reminder)
             results.append({**r, "status": "queued"})
             email_ids.append(r["email_id"])
         except HTTPException as e:

@@ -395,6 +395,55 @@ function CandidatesContent() {
     }
   };
 
+  const skippedText = (results: Array<{ status: string; name?: string; reason?: string }>) => {
+    const skipped = results.filter((x) => x.status === "skipped");
+    return skipped.length ? ` Skipped ${skipped.length}: ${skipped.map((s) => `${s.name || "unknown"} (${s.reason})`).join("; ")}` : "";
+  };
+
+  const bulkRemind = async () => {
+    if (!checked.size) return;
+    try {
+      const r = await api.bulkInvite(selected, [...checked], null, true);
+      setNotice({ text: `${r.queued} reminder${r.queued === 1 ? "" : "s"} queued. Each has a new personal link.${skippedText(r.results)}`,
+        error: r.queued === 0 && r.skipped > 0 });
+      setChecked(new Set());
+      refresh();
+    } catch (e) {
+      setNotice({ text: errText(e, "Could not send reminders"), error: true });
+    }
+  };
+
+  const bulkDecide = async (decision: "advance" | "hold" | "reject") => {
+    if (!checked.size) return;
+    const label = { advance: "Shortlist", hold: "Put on hold", reject: "Reject" }[decision];
+    const reason = window.prompt(`${label} ${checked.size} candidate${checked.size === 1 ? "" : "s"}. Reason (kept on each candidate's record):`);
+    if (!reason || !reason.trim()) return;
+    if (decision === "reject" && !window.confirm(`Reject ${checked.size} candidate${checked.size === 1 ? "" : "s"}? This is recorded as your decision. Only candidates with a completed evaluation are changed.`)) return;
+    try {
+      const r = await api.bulkDecision(selected, [...checked], decision, reason.trim(), decision === "reject");
+      setNotice({ text: `${label}: ${r.updated} updated.${skippedText(r.results)}`, error: r.updated === 0 && r.skipped > 0 });
+      setChecked(new Set());
+      refresh();
+    } catch (e) {
+      setNotice({ text: errText(e, "Could not update candidates"), error: true });
+    }
+  };
+
+  const exportSelected = async () => {
+    if (!checked.size) return;
+    try {
+      const { blob, filename } = await api.exportCandidates(selected, [...checked]);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename.replace(/\.csv$/, "-selected.csv");
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setNotice({ text: errText(e, "Could not export"), error: true });
+    }
+  };
+
   const exportCsv = async () => {
     if (!selected) return;
     try {
@@ -530,8 +579,14 @@ function CandidatesContent() {
                   <input type="datetime-local" value={bulkSchedule} onChange={(e) => setBulkSchedule(e.target.value)} className="h-7 rounded border bg-background px-2" />
                 </label>
                 <button disabled={!open} onClick={bulkInvite} className="h-7 px-3 rounded-md bg-primary text-primary-foreground disabled:opacity-50">Email invitations</button>
+                <button disabled={!open} onClick={bulkRemind} className="h-7 px-3 rounded-md border hover:bg-muted disabled:opacity-50">Send reminder</button>
+                <span className="h-4 w-px bg-border" aria-hidden />
+                <button onClick={() => bulkDecide("advance")} className="h-7 px-3 rounded-md border hover:bg-muted">Shortlist</button>
+                <button onClick={() => bulkDecide("hold")} className="h-7 px-3 rounded-md border hover:bg-muted">Hold</button>
+                <button onClick={() => bulkDecide("reject")} className="h-7 px-3 rounded-md border border-destructive/40 text-destructive hover:bg-destructive/10">Reject</button>
+                <button onClick={exportSelected} className="h-7 px-3 rounded-md border hover:bg-muted">Export selected</button>
                 <button onClick={() => setChecked(new Set())} className="text-muted-foreground hover:underline">Clear</button>
-                <span className="text-muted-foreground">Candidates still needing review or without an email are skipped.</span>
+                <span className="text-muted-foreground w-full">Each candidate is handled separately; anyone a step does not apply to is skipped with the reason.</span>
               </div>
             )}
             <div className="divide-y">
