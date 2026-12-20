@@ -7,3 +7,8 @@ venv/
 .env.local
 .e2e-test-account
 backend/var/
+
+# Benchmark data holds interview transcripts: keep it out of git (store it access-controlled).
+backend/benchmark/data/*.jsonl
+backend/benchmark/drafts/
+backend/benchmark/results/

@@ -209,6 +209,57 @@ def _rubric_lines(bp: dict) -> str:
     return ("\nAPPROVED RUBRIC:\n" + "\n".join(lines)) if lines else ""
 
 
+async def evaluate_transcript(turns: list[dict], bp: dict, role: str) -> dict:
+    """The evaluator without the database: used by production and by the offline benchmark (benchmark/run.py).
+
+    turns: [{role: candidate|interviewer, content, kind, competency, message_id?, sequence_number?}] in order.
+    bp: {competency_weights, competency_descriptions?, question_bank?, required_coverage?}.
+    Returns {llm (raw proposal or None), result (post-processed), flags, provider, model}.
+    """
+    weights = dict(bp.get("competency_weights") or {})
+    required_coverage = bp.get("required_coverage") or MIN_COVERAGE_FOR_RECOMMENDATION
+    turns_by_comp: dict[str, list[dict]] = {}
+    lines, flags, last_question = [], [], None
+    for m in turns:
+        content, competency, kind = m["content"], m.get("competency"), m.get("kind")
+        tag = f" [{competency}]" if competency else ""
+        if m["role"] == "candidate":
+            if addresses_evaluator(content) and "candidate_text_contained_instructions" not in flags:
+                flags.append("candidate_text_contained_instructions")
+            if kind == "request":
+                lines.append(f"CANDIDATE (request): {content}")
+                continue
+            lines.append(f"CANDIDATE{tag}: {content}")
+            if competency:
+                turns_by_comp.setdefault(competency, []).append({
+                    "text": content, "message_id": m.get("message_id"), "sequence_number": m.get("sequence_number"),
+                    "question": last_question,
+                })
+            continue
+        last_question = content[:500]
+        if kind == "claim_probe":
+            lines.append(f"INTERVIEWER{tag} (asks about an unverified resume claim): {content}")
+        else:
+            lines.append(f"INTERVIEWER{tag}: {content}")
+
+    llm_result, provider, model = None, "system", "no_evidence"
+    if any(turns_by_comp.values()):
+        competencies = "\n".join(f"- {k}: {v * 100:.0f}%" for k, v in weights.items()) + _rubric_lines(bp)
+        llm_result, response = await llm_gateway.call_structured(
+            messages=[
+                {"role": "system", "content": EVALUATION_SYSTEM_PROMPT.format(
+                    role=role, competencies=competencies, transcript="\n".join(lines))},
+                {"role": "user", "content": "Produce the evaluation."},
+            ],
+            schema=LLMFullEvaluation,
+            temperature=0.1,
+        )
+        provider, model = response.provider, response.model
+    result = post_process(llm_result, weights, turns_by_comp, required_coverage, rubric_by_competency(bp))
+    return {"llm": llm_result, "result": result, "flags": flags, "provider": provider, "model": model,
+            "turns_by_competency": turns_by_comp}
+
+
 class EvaluationEngine:
     async def generate_evaluation(self, candidate_id: uuid.UUID) -> Evaluation:
         """Raises ProviderBusy/LLMUnavailable/ValueError on provider failure; callers retry. No fake scores."""
@@ -220,51 +271,15 @@ class EvaluationEngine:
                 select(Message).where(Message.conversation_id == conv.id).order_by(Message.sequence_number)
             )).scalars().all()
             bp = await effective_blueprint(db, candidate, interview)
-            weights = dict(bp["competency_weights"] or {})
             role, rubric_version, interview_id = interview.role, bp["rubric_version"], interview.id
-            required_coverage = bp["required_coverage"]
-            rubric_lines = _rubric_lines(bp)
-            rubric = rubric_by_competency(bp)
             blueprint_version_id = bp["id"]
 
-        turns_by_comp: dict[str, list[dict]] = {}
-        lines, flags, last_question = [], [], None
-        for m in messages:
-            tag = f" [{m.competency}]" if m.competency else ""
-            if m.role == MessageRole.CANDIDATE:
-                if addresses_evaluator(m.content) and "candidate_text_contained_instructions" not in flags:
-                    flags.append("candidate_text_contained_instructions")
-                if m.kind == "request":
-                    lines.append(f"CANDIDATE (request): {m.content}")
-                    continue
-                lines.append(f"CANDIDATE{tag}: {m.content}")
-                if m.competency:
-                    turns_by_comp.setdefault(m.competency, []).append({
-                        "text": m.content, "message_id": str(m.id), "sequence_number": m.sequence_number,
-                        "question": last_question,
-                    })
-                continue
-            last_question = m.content[:500]
-            if m.kind == "claim_probe":
-                lines.append(f"INTERVIEWER{tag} (asks about an unverified resume claim): {m.content}")
-            else:
-                lines.append(f"INTERVIEWER{tag}: {m.content}")
-
-        llm_result, provider, model = None, "system", "no_evidence"
-        if any(turns_by_comp.values()):
-            competencies = "\n".join(f"- {k}: {v * 100:.0f}%" for k, v in weights.items()) + rubric_lines
-            llm_result, response = await llm_gateway.call_structured(
-                messages=[
-                    {"role": "system", "content": EVALUATION_SYSTEM_PROMPT.format(
-                        role=role, competencies=competencies, transcript="\n".join(lines))},
-                    {"role": "user", "content": "Produce the evaluation."},
-                ],
-                schema=LLMFullEvaluation,
-                temperature=0.1,
-            )
-            provider, model = response.provider, response.model
-
-        result = post_process(llm_result, weights, turns_by_comp, required_coverage, rubric)
+        turns = [{"role": "candidate" if m.role == MessageRole.CANDIDATE else "interviewer", "content": m.content,
+                  "kind": m.kind, "competency": m.competency, "message_id": str(m.id),
+                  "sequence_number": m.sequence_number} for m in messages]
+        out = await evaluate_transcript(turns, bp, role)
+        llm_result, result, flags = out["llm"], out["result"], out["flags"]
+        provider, model = out["provider"], out["model"]
 
         async with async_session() as db:
             latest = (await db.execute(
