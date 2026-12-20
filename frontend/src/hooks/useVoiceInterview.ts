@@ -93,6 +93,13 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     return true;
   }, []);
 
+  // Tell the server when the interviewer's turn has finished playing (speaking -> listening).
+  const wasPlayingRef = useRef(false);
+  useEffect(() => {
+    if (wasPlayingRef.current && !audioPlaying) sendRaw({ type: "speaking_done" });
+    wasPlayingRef.current = audioPlaying;
+  }, [audioPlaying, sendRaw]);
+
   const sendPending = useCallback(() => {
     const turn = pendingRef.current;
     if (turn && sendRaw({ type: "candidate_answer", ...turn })) setPhase("processing");

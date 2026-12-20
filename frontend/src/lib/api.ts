@@ -207,7 +207,8 @@ export interface Evidence {
   competency: string;
   weight: number;
   score: number | null;
-  status: "assessed" | "not_assessed";
+  status: "assessed" | "not_assessed" | "attempted_unscored";
+  attempts?: number | null;
   evidence_quotes: string[];
   expected_elements: string[];
   missing_concepts: string[];

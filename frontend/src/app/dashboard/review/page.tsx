@@ -119,14 +119,18 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
       {tab === "evidence" && evaluation && (
         <div className="space-y-4">
           {evaluation.evidence.map((ev) => (
-            <div key={ev.competency} className={`rounded-lg border bg-card p-5 ${ev.status === "not_assessed" ? "opacity-70" : ""}`}>
+            <div key={ev.competency} className={`rounded-lg border bg-card p-5 ${ev.status === "not_assessed" ? "opacity-70" : ev.status === "attempted_unscored" ? "border-amber-500/40" : ""}`}>
               <div className="flex items-center justify-between mb-2">
                 <div>
                   <h3 className="font-semibold capitalize">{pretty(ev.competency)}</h3>
-                  <p className="text-xs text-muted-foreground">Weight {Math.round(ev.weight * 100)}%</p>
+                  <p className="text-xs text-muted-foreground">
+                    Weight {Math.round(ev.weight * 100)}%{typeof ev.attempts === "number" ? ` · ${ev.attempts} answer${ev.attempts === 1 ? "" : "s"}` : ""}
+                  </p>
                 </div>
                 {ev.status === "not_assessed" ? (
-                  <span className="text-xs rounded-full bg-muted px-2 py-0.5">Not assessed</span>
+                  <span className="text-xs rounded-full bg-muted px-2 py-0.5">Not assessed (never asked or answered)</span>
+                ) : ev.status === "attempted_unscored" ? (
+                  <span className="text-xs rounded-full bg-amber-500/10 text-amber-600 px-2 py-0.5">Answered, not scored: needs your review</span>
                 ) : (
                   <div className="flex items-center gap-3">
                     <span className="text-xs text-muted-foreground">{ev.confidence} confidence</span>
