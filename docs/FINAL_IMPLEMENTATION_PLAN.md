@@ -367,3 +367,7 @@ One policy module (`backend/app/services/proctoring.py`) now decides what pauses
 - Migration round trip clean (downgrade, upgrade, `alembic check`).
 - Dev DB backed up to `~/recsol-backups/recsol-pre-phase7-202612201554.dump` before migrating. Row counts were unchanged (5 candidates, 23 messages, 3 evaluations).
 - On the dev DB, the synthetic "Dev Voice QA (synthetic)" candidate was given an accommodation for the browser run.
+
+### 2026-12-20: Gnani live verification
+
+**VERIFIED** live. With a real key, Gnani TTS and STT were each called directly (about 1 s and 0.8 s; the transcript matched exactly). A scripted interview then ran over the real WebSocket against the running server: Gnani TTS produced spoken answers, the server transcribed them with Gnani STT, the LLM planned replies, and Gnani TTS voiced them, about 3 s per turn. The evaluation worker returned `INSUFFICIENT_DATA`, which is correct for a 3-answer interview. No human microphone was used: the browser pane blocks it.

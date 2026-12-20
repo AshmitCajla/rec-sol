@@ -3,7 +3,7 @@
 Kept current with each change. If something isn't listed here or in the test suite, don't assume it works.
 
 ## Not verified
-- **Gnani STT/TTS: never called live.** The adapter follows Gnani's official docs (docs.gnani.ai, read 2026-12-20) and passes tests against a local fake that implements that contract. No call has been made to the real service because no key is configured. Until one is, candidates answer by text and the browser reads questions aloud.
+- **Gnani STT/TTS: verified live on 2026-12-20** with a real key. TTS (timbre-v3.0) returned 24 kHz WAV in about 1 s, and STT (prisma-v3.0) transcribed it exactly in about 0.8 s. A scripted 3-answer interview ran through the real WebSocket: Gnani-spoken answers went through Gnani STT, the LLM and Gnani TTS in about 3 s per turn. STT misheard "PostgreSQL" as "Postelsq" once. That run used synthesized speech, not a human microphone.
 - **Gnani concurrency.** The docs show a 429 "Only 1 active request is allowed at a time", with real limits depending on the plan. `GNANI_STT_CONCURRENCY` and `GNANI_TTS_CONCURRENCY` default to 1 and must be set to your plan's limit. At 1, voice turns queue across the whole deployment.
 - **Voice is turn-based, not streaming.** The whole answer is uploaded when the candidate clicks Stop. Gnani's realtime WebSocket STT and SSE TTS are not used. Answers over 30 s are split into 28 s chunks, so a word cut at a boundary can be mis-transcribed.
 - **Browser audio.** Recordings are converted in the browser to 16 kHz mono WAV, because Gnani does not accept WebM. Conversion was checked in Chromium (WebM/Opus). Safari (MP4) and Firefox were not tested, and no real microphone was used: the browser pane blocks microphone and camera.
