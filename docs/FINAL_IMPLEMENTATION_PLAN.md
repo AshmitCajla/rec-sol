@@ -198,3 +198,43 @@ Checks:
 - Automatic reminder scheduling.
 - Calendar integration for scheduled interviews.
 - Object storage for upload files.
+
+## Phase 3 results: interview intelligence
+
+Migration `60b26bd1f468` adds:
+- conversation states `invited`, `active`, `speaking`, `reconnecting` and `failed`;
+- per-conversation repeat/clarify counts, claim-probe tracking and a 50-entry state log;
+- `evaluation_evidence.attempts`.
+
+Backfill: conversations paused by a disconnect (no proctoring reason) become `reconnecting`; invited conversations become `invited`.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Blueprint decides competency, order, difficulty and progression; core questions spoken verbatim with a fixed lead-in | **VERIFIED** | `test_core_questions_identical_across_candidates` (a strong and a weak candidate receive byte-identical core questions); live Groq run |
+| 2 | Controlled adaptation: strong → deeper or claim probe, partial → clarification, ambiguous → clarify, weak / "I don't know" → next core question | **VERIFIED** | `test_policy_branches`; live Groq run produced repeat, clarify, next |
+| 3 | Follow-ups bounded per question and only when time remains for every remaining core question | **VERIFIED** | `test_policy_branches`; removing the reserve fails the test |
+| 4 | Repeat and clarify requests: not counted as answers, excluded from evaluation evidence, max 2 per question | **VERIFIED** | `test_repeat_and_clarify_do_not_count_as_answers`, `test_evaluator_never_sees_resume_and_ignores_requests` |
+| 5 | Resume-claim probes from HR-verified profiles only; one claim at a time to the model; claims that look like instructions are dropped; generated questions validated with fixed fallback wording; judging acknowledgements removed | **VERIFIED** | `test_claim_probe_investigates_verified_claims_once`, `test_unverified_profile_is_never_probed`, `test_claims_are_extracted_and_injection_is_dropped` |
+| 6 | Evaluator never receives the resume; claim-based questions labelled as unverified | **VERIFIED** | `test_evaluator_never_sees_resume_and_ignores_requests` |
+| 7 | Attempts tracked independently of quality; weak answers are attempts; never-asked stays `not_assessed`; answered-but-unverifiable is `attempted_unscored` (no invented score) | **VERIFIED** | `test_dont_know_is_an_attempt_and_scored_not_skipped`, updated `test_fabricated_quotes_are_rejected`; review page shows answer counts (browser) |
+| 8 | Explicit state machine with validated transitions and a persisted state log | **VERIFIED** | `test_state_machine_rules`, `test_lifecycle_states_through_api`, `test_websocket_speaking_done_and_reconnect_state` |
+| 9 | Recovery: a turn interrupted after the answer was saved is completed on reconnect, exactly once | **VERIFIED** | `test_recovers_turn_interrupted_after_answer_was_saved` |
+| 10 | `failed` is terminal for start/answer/end | **VERIFIED** | `test_failed_interview_is_terminal` |
+
+Checks:
+- **Results:**
+  - `pytest`: 72 passed
+  - migration down and up on `recsol_test` and `alembic check`: clean
+  - frontend `tsc`, `eslint`, `next build`: clean
+- **Mutation check:** four mutations each made a test fail:
+  - rephrasing core questions with the LLM;
+  - removing the time reserve;
+  - disabling the injection filter;
+  - counting repeat requests as evidence.
+- **Live run** with Groq on a synthetic QA candidate: repeat, clarification follow-up, "I don't know" moving on, verbatim next question, evaluation with attempts and `not_assessed`. It exposed the model praising answers ("That's a solid foundation."), which is now stripped and tested.
+- **Dev DB:** backed up to `~/recsol-backups/recsol-pre-phase3-202612201417.dump`, then upgraded. 4 candidates, 13 messages, 1 evaluation and 1 email before and after.
+
+**Behaviour changes:**
+- Core questions are no longer reworded by the LLM. This makes them consistent and saves one LLM call per turn.
+- The WebSocket `state` field now reports `speaking`, `reconnecting` and the other new states. Existing clients treat unknown states as listening.
+- Evidence rows carry `attempts` and may have status `attempted_unscored`.

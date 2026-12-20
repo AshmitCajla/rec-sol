@@ -21,7 +21,10 @@ Kept current with each change. If something isn't listed here or in the test sui
 ## Product
 - Resume parsing handles text PDFs, DOCX and scanned PDFs (OCR, English only). Legacy `.doc`, images and multi-column layouts are not specifically handled; OCR text is flagged for careful review. Extraction confidence is a heuristic (whether the value appears verbatim in the resume), not a measured accuracy.
 - Duplicate detection matches the same email or identical file within one interview. The same person with a different email or a re-exported file is not detected.
-- Personalisation uses verified skills and resume text in question phrasing. Follow-ups don't yet reference specific resume claims.
+- Core questions are spoken verbatim; only follow-ups are personalised. Resume-claim probes use HR-verified profiles only, at most 2 per interview, and only after a strong answer that touches the claim. Claim relevance is keyword overlap, not semantic matching. The injection filter is a pattern list: it lowers risk, it does not eliminate it.
+- Repeat and clarify requests are recognised by English phrases only. Other languages fall through to normal answer analysis.
+- Answer quality (strong/partial/weak/ambiguous) comes from the LLM. It only steers follow-ups, never scores, and its accuracy is unmeasured.
+- A failed interview (state `failed`) cannot yet be restarted from the UI; the recruiter must add the candidate again.
 - Email: SMTP only. "Accepted" means the relay accepted it; bounces, opens and inbox delivery are not tracked (no provider webhooks). Real SMTP sending has been tested only with a stubbed `smtplib`, never against a live relay. Scheduled interview dates are shown in the invitation but nothing enforces them, and reminders are sent manually, not automatically.
 - Blueprint versions are per interview. Edits after approval become a draft of the next version. Candidates are pinned to the version they were invited on or started with, and the comparison view warns when versions are mixed. A version cannot be rolled back to; publish a corrected version instead.
 - Candidate comparison shows the latest evaluation per candidate. Older versions are kept in the database but not shown in the UI.
