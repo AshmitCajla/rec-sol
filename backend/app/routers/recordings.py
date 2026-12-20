@@ -43,10 +43,16 @@ async def _upload_allowed(db: AsyncSession, candidate: Candidate) -> Conversatio
     if candidate.consent_withdrawn_at is not None:
         raise HTTPException(403, "Consent to recording was withdrawn")
     conv = (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate.id))).scalar_one()
-    if conv.state in (ConversationState.WITHDRAWN, ConversationState.DECLINED, ConversationState.FAILED):
+    now = datetime.now(timezone.utc)
+    # The browser flushes its last few seconds when the interview stops. When the disclosed policy keeps the
+    # recording of a candidate who left early, accept that final flush for a short grace period.
+    flushing = (conv.state == ConversationState.WITHDRAWN and conv.termination_reason == "candidate_requested_exit"
+                and get_settings().recording_on_withdrawal == "retain" and conv.terminated_at is not None
+                and now - conv.terminated_at <= FINAL_FLUSH_GRACE)
+    if conv.state in (ConversationState.WITHDRAWN, ConversationState.DECLINED, ConversationState.FAILED) and not flushing:
         raise HTTPException(409, "This interview has ended")
     if conv.state == ConversationState.COMPLETED and candidate.completed_at and \
-            datetime.now(timezone.utc) - candidate.completed_at > FINAL_FLUSH_GRACE:
+            now - candidate.completed_at > FINAL_FLUSH_GRACE:
         raise HTTPException(409, "This interview has ended")
     return conv
 

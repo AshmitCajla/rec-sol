@@ -94,7 +94,7 @@ function Disclosure({ d }: { d: ConsentDisclosure }) {
       <div><dt className="font-medium">How long it is kept</dt><dd className="text-muted-foreground">
         Recordings are deleted automatically after {d.media_retention_days} days. Transcripts are kept for {d.transcript_retention_days} days.</dd></div>
       <div><dt className="font-medium">Service providers</dt><dd className="text-muted-foreground">
-        {d.providers.map((p) => `${p.name} (${p.purpose})`).join("; ")}</dd></div>
+        {d.providers.length ? d.providers.map((p) => `${p.name} (${p.purpose})`).join("; ") : "No outside AI or speech providers are configured for this interview."}</dd></div>
       <div><dt className="font-medium">Stopping</dt><dd className="text-muted-foreground">
         You can decline now, or stop at any time by saying &ldquo;I want to end the interview&rdquo; or pressing Leave.
         {d.on_withdrawal === "delete" ? " If you stop, the recording made so far is deleted." : ` If you stop, the recording made so far is kept for ${d.media_retention_days} days.`}

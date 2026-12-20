@@ -308,6 +308,8 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
         break;
       case "consent_recorded":
         setConsentGiven(true);
+        // Everything said so far belongs to the consent conversation, not the interview transcript.
+        setMessages((prev) => prev.map((m) => (m.kind ? m : { ...m, kind: "consent_reply" })));
         setPhaseBoth("setup");
         break;
       case "busy": {
@@ -549,6 +551,8 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   }, [sendRaw]);
 
   const clearVoiceProblem = useCallback(() => setVoiceProblem(null), []);
+  // Stable identity: the recorder restarts (new segment) whenever this function changes.
+  const micStream = useCallback(() => micRef.current, []);
 
   useEffect(() => {
     const ping = setInterval(() => sendRaw({ type: "ping" }), PING_MS);
@@ -569,7 +573,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     termination, micOn, muted, level, audioPlaying, voiceProblem, serverOffset,
     connect, loadHistory, startSession, consentDecision, startInterview, sendTextAnswer, withdraw, sendSignals,
     startMic, stopMic, setMute, replayQuestion, stopSpeaking, clearVoiceProblem, interviewerAudio,
-    micStream: () => micRef.current,
+    micStream,
     hasPendingTurn: () => pendingTextRef.current !== null,
   };
 }

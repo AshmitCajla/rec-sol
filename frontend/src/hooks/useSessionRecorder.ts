@@ -42,7 +42,7 @@ function startRecorder(
   }
   const segment = Date.now();
   // Server-clock start time, so the reviewer's player lines up with transcript timestamps.
-  const startedAt = new Date(segment + serverOffset).toISOString();
+  const startedAt = String(Math.round(segment + serverOffset)); // epoch ms
   let seq = 0;
   recorder.ondataavailable = (e) => {
     if (e.data.size > 0) upload(kind, segment, seq++, e.data, recorder.mimeType || mimeType || e.data.type, startedAt);

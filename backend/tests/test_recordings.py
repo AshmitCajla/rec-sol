@@ -234,3 +234,23 @@ async def test_withdrawing_consent_stops_uploads_and_deletes_media(client, stora
     assert (await client.post(f"{base}/3", content=b"DDDD", headers=ch)).status_code == 403
     [rec] = (await client.get(f"/api/candidates/{cid}/recordings", headers=hr)).json()
     assert rec["status"] == "deleted" and rec["deletion_reason"] == "consent_withdrawn"
+
+
+@pytest.mark.parametrize("policy", ["retain", "delete"])
+async def test_final_flush_after_early_exit_follows_the_disclosed_policy(client, storage, monkeypatch, policy):
+    from app.config import get_settings
+    from app.services.ai_interviewer import interview_engine
+    monkeypatch.setattr(get_settings(), "recording_on_withdrawal", policy)
+    hr = await register(client)
+    iv = await create_interview(client, hr)
+    cid, tok, _ = await invited_candidate(client, hr, iv["id"])
+    await interview_engine.start(uuid.UUID(cid))
+    base, ch = await _upload(client, cid, tok, parts=(HEAD + b"AAAA",))
+    await interview_engine.withdraw(uuid.UUID(cid), "candidate_requested_exit")
+    r = await client.post(f"{base}/1", content=b"LAST", headers=ch)
+    done = await client.post(f"{base}/complete", json={"final_seq": 1}, headers={"Authorization": ch["Authorization"]})
+    [rec] = (await client.get(f"/api/candidates/{cid}/recordings", headers=hr)).json()
+    if policy == "retain":
+        assert r.status_code == 200 and done.json()["status"] == "complete" and rec["status"] == "complete"
+    else:
+        assert r.status_code == 409 and rec["status"] == "deleted" and not _files(storage)

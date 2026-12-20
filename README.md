@@ -4,6 +4,11 @@ An AI-powered technical screening platform that conducts structured, adaptive vo
 
 ## Features
 
+- **Hands-free conversational interviews**: the candidate just talks. Voice activity detection ends each turn on silence, the interviewer stops when interrupted, and typed answers remain available
+- **Candidate control**: saying "I want to stop" (or pressing Leave) ends the interview at once; repeats, clarifications, short breaks, corrections and questions about the process are handled without counting as answers
+- **Verbal consent before anything is recorded**: the AI explains what is captured, who sees it, retention and providers; spoken or button answer; versioned consent records
+- **Full session recording with automatic deletion**: camera, screen, microphone and interviewer audio, encrypted at rest, signed short-lived playback, 7-day default and 10-day maximum retention
+- **Recruiter review**: recording next to the transcript, click a line to jump there, integrity markers on the timeline, AI output labelled apart from human decisions
 - **Adaptive Voice Interviews**: AI interviewer probes deeper on strong answers, clarifies weak ones, manages time across competencies
 - **Evidence-Backed Evaluations**: Every score tied to specific transcript quotes with confidence levels
 - **Interview State Machine**: Persisted states survive server restarts and reconnections
@@ -79,6 +84,21 @@ npm run dev
 | `GNANI_API_KEY` | Gnani STT/TTS API key |
 | `CORS_ORIGINS` | Allowed frontend origins |
 | `NEXT_PUBLIC_API_URL` | Backend API URL (frontend) |
+| `MEDIA_ENCRYPTION_KEY` | 32-byte base64 key for recordings on local disk (required outside development) |
+| `RECORDING_RETENTION_DAYS` | Recording retention, default 7, maximum 10 |
+| `RECORDING_ON_WITHDRAWAL` | `delete` (default) or `retain` the recording when a candidate stops early |
+| `REFRESH_COOKIE_SAMESITE` / `REFRESH_COOKIE_SECURE` | Use `none` / `true` when frontend and API are on different sites |
+| `GNANI_STT_MODE` / `GNANI_TTS_MODE` | `rest` (default) or realtime `stream` / `sse` (not yet verified live) |
+
+The full list with comments is in `backend/.env.example`.
+
+## Documentation
+
+* [Architecture](documentation/ARCHITECTURE.md): lifecycle, turns, recording, evaluation, auth
+* [Privacy and data handling](documentation/PRIVACY.md): consent, withdrawal, retention, storage (not legal advice)
+* [Proctoring](documentation/PROCTORING.md): what a browser can and cannot detect, lockdown design, accommodations
+* [Testing](documentation/TESTING.md): backend suite, frontend checks, Playwright flow
+* [Known limitations](documentation/KNOWN_LIMITATIONS.md): what is unverified or not built
 
 ## Architecture
 
@@ -98,6 +118,9 @@ Visit `/architecture` in the running app for detailed architecture diagrams incl
 1. Connect your GitHub repo to Vercel
 2. Set `NEXT_PUBLIC_API_URL` to your Render backend URL
 3. Deploy
+
+Run the workers too (`python -m app.workers.evaluation_worker`, `python -m app.workers.jobs_worker`); the jobs
+worker also deletes expired recordings every hour. `backend/start.sh` runs all three in one container.
 
 ### Backend (Render)
 1. Create a new Web Service from the `backend/` directory
