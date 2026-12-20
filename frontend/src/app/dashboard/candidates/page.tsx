@@ -1,5 +1,6 @@
 "use client";
 
+import { SpreadsheetImport } from "@/components/spreadsheet-import";
 import { useCallback, useEffect, useRef, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -394,6 +395,40 @@ function CandidatesContent() {
     }
   };
 
+  const exportCsv = async () => {
+    if (!selected) return;
+    try {
+      const { blob, filename } = await api.exportCandidates(selected);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setNotice({ text: errText(e, "Export failed"), error: true });
+    }
+  };
+
+  // Launch: email every reviewed candidate who has not been invited yet (up to 500 per launch).
+  const inviteAllReady = async () => {
+    if (!selected) return;
+    try {
+      const ready = (await api.searchCandidates(selected, { stage: "reviewed", limit: 500, offset: 0 })).items.filter((c) => c.email);
+      if (!ready.length) {
+        setNotice({ text: "No reviewed candidates with an email are waiting for an invitation." });
+        return;
+      }
+      if (!window.confirm(`Email interview invitations to ${ready.length} candidate${ready.length === 1 ? "" : "s"}?`)) return;
+      const r = await api.bulkInvite(selected, ready.map((c) => c.id), null);
+      const skipped = r.results.filter((x) => x.status === "skipped");
+      setNotice({ text: `${r.queued} invitation${r.queued === 1 ? "" : "s"} queued for sending.` + (skipped.length ? ` ${skipped.length} skipped: ${skipped.map((x) => `${x.name || "unknown"} (${x.reason})`).join("; ")}` : "") });
+      refresh();
+    } catch (e) {
+      setNotice({ text: errText(e, "Could not send invitations"), error: true });
+    }
+  };
+
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const onBatchFinished = useCallback(() => refresh(), [refresh]);
 
@@ -411,7 +446,7 @@ function CandidatesContent() {
       <div className="max-w-5xl mx-auto px-6 py-8 space-y-6">
         <div>
           <h1 className="text-2xl font-bold mb-2">Candidates</h1>
-          <p className="text-muted-foreground text-sm">Upload resumes, check each extracted profile, then email each person their own invitation.</p>
+          <p className="text-muted-foreground text-sm">Import a spreadsheet or upload resumes, check the candidates, then email each person their own invitation.</p>
         </div>
 
         <select aria-label="Interview" value={selected} onChange={(e) => {
@@ -464,10 +499,18 @@ function CandidatesContent() {
           </div>
         )}
 
+        {open && (
+          <SpreadsheetImport interviewId={selected} onImported={(batchId) => {
+            setBatchFilter(batchId); setPage(0); refresh();
+          }} />
+        )}
+
         {selected && (
           <div className="rounded-lg border bg-card overflow-hidden">
             <div className="px-6 py-4 border-b flex flex-wrap items-center gap-3">
               <h2 className="font-semibold mr-auto">Candidates ({total})</h2>
+              {open && <button onClick={inviteAllReady} className="h-8 px-3 rounded-md bg-primary text-primary-foreground text-xs">Invite all ready</button>}
+              <button onClick={exportCsv} className="h-8 px-3 rounded-md border text-xs hover:bg-muted">Export CSV</button>
               <input aria-label="Search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or email" className="h-8 w-48 rounded border bg-background px-2 text-xs" />
               <select aria-label="Stage" value={stageFilter} onChange={(e) => { setStageFilter(e.target.value); setPage(0); }} className="h-8 rounded border bg-background px-2 text-xs">
                 <option value="">All stages</option>

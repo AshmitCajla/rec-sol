@@ -333,6 +333,19 @@ export interface PublicInterview {
   proctoring_mode: "strict" | "standard" | "off";
 }
 
+export type ImportField = "name" | "first_name" | "last_name" | "email" | "phone" | "experience" | "college" | "resume"
+  | "location" | "current_company" | "linkedin";
+export type ImportMapping = Partial<Record<ImportField, number | null>>;
+export interface ImportPreview {
+  headers: string[];
+  fields: ImportField[];
+  suggested_mapping: ImportMapping;
+  mapping: ImportMapping;
+  counts: { total: number; valid: number; warning: number; duplicate: number; invalid: number; importable: number };
+  rows: Array<{ row: number; status: "valid" | "warning" | "duplicate" | "invalid"; issues: string[];
+    values: { name: string; email: string; phone: string; experience: string; experience_years: number | null; college: string; resume: string } }>;
+}
+
 export interface RecordingSegment {
   id: string;
   kind: "session" | "screen";
@@ -561,6 +574,28 @@ export const api = {
   addCandidateManually: (interviewId: string, data: { name: string; email?: string }) =>
     request<{ candidate_id: string; name: string; email: string; invite_link: string }>(
       `/api/interviews/${interviewId}/candidates/add`, { method: "POST", body: data }),
+  previewImport: (interviewId: string, file: File, mapping?: ImportMapping) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (mapping) form.append("mapping", JSON.stringify(mapping));
+    return request<ImportPreview>(`/api/interviews/${interviewId}/imports/preview`, { method: "POST", body: form });
+  },
+  commitImport: (interviewId: string, file: File, mapping: ImportMapping, includeWarnings: boolean) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("mapping", JSON.stringify(mapping));
+    form.append("include_warnings", String(includeWarnings));
+    return request<{
+      batch_id: string; created: number; counts: ImportPreview["counts"];
+      skipped: Array<{ row: number; name: string; status: string; reasons: string[] }>;
+      candidates: Array<{ row: number; candidate_id: string; name: string }>;
+    }>(`/api/interviews/${interviewId}/imports/commit`, { method: "POST", body: form });
+  },
+  exportCandidates: async (interviewId: string): Promise<{ blob: Blob; filename: string }> => {
+    const res = await authedFetch(`/api/interviews/${interviewId}/candidates/export`);
+    const cd = res.headers.get("content-disposition") || "";
+    return { blob: await res.blob(), filename: /filename="([^"]+)"/.exec(cd)?.[1] || "candidates.csv" };
+  },
   bulkUploadResumes: (interviewId: string, files: File[]) => {
     const form = new FormData();
     files.forEach((f) => form.append("files", f));
