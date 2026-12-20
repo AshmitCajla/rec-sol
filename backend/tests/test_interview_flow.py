@@ -241,3 +241,25 @@ async def test_hr_can_correct_and_verify_parsed_profile(client):
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == "Asha R. Rao" and body["profile_verified_at"] and body["resume_skills"] == ["Go", "Postgres"]
+
+
+async def test_transient_redis_error_does_not_drop_session(client, live_server, monkeypatch):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from app.services.sessions import sessions
+    hr = await register(client)
+    iv = await create_interview(client, hr)
+    cid, token, _ = await invited_candidate(client, hr, iv["id"])
+    real_touch, calls = sessions.touch, {"n": 0}
+
+    async def flaky_touch(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RedisConnectionError("Connection reset by peer")
+        return await real_touch(*a, **kw)
+
+    monkeypatch.setattr(sessions, "touch", flaky_touch)
+    async with Session(live_server, cid, token) as s:
+        await s.send(type="start_interview")
+        assert (await s.recv())["type"] == "interviewer_message"
+        reply, _ = await s.answer("An answer sent while Redis is briefly unavailable.")
+        assert reply["type"] == "interviewer_message"

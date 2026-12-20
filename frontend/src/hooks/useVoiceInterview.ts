@@ -131,7 +131,8 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
       case "busy": {
         setNotice(data.message as string);
         if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = setTimeout(sendPending, ((data.retry_after as number) || 3) * 1000);
+        const retry = data.for === "start_interview" ? () => sendRaw({ type: "start_interview" }) : sendPending;
+        retryTimerRef.current = setTimeout(retry, ((data.retry_after as number) || 3) * 1000);
         break;
       }
       case "paused":

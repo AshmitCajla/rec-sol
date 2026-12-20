@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     db_disable_prepared_statements: bool = False  # required behind PgBouncer transaction pooling
 
     redis_url: str = ""  # empty = single-process fallbacks (development only)
+    redis_max_connections: int = 50  # per process
 
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"

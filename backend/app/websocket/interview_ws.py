@@ -4,6 +4,8 @@ import json
 import logging
 import uuid
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
+from redis.exceptions import RedisError
+from sqlalchemy.exc import TimeoutError as PoolTimeout, OperationalError, InterfaceError
 from sqlalchemy import select
 from app.auth import candidate_id_from_token
 from app.database import async_session
@@ -53,13 +55,18 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
         await websocket.close(code=4401, reason="Unauthorized")
         return
 
-    async with async_session() as db:
-        row = (await db.execute(
-            select(Candidate, Conversation, Interview)
-            .join(Conversation, Conversation.candidate_id == Candidate.id)
-            .join(Interview, Interview.id == Candidate.interview_id)
-            .where(Candidate.id == cid)
-        )).first()
+    try:
+        async with async_session() as db:
+            row = (await db.execute(
+                select(Candidate, Conversation, Interview)
+                .join(Conversation, Conversation.candidate_id == Candidate.id)
+                .join(Interview, Interview.id == Candidate.interview_id)
+                .where(Candidate.id == cid)
+            )).first()
+    except (PoolTimeout, OperationalError, InterfaceError):
+        # Database saturated: ask the client to reconnect with backoff instead of failing the interview.
+        await websocket.close(code=1013, reason="Busy, retry shortly")
+        return
     if row is None:
         await websocket.close(code=4404, reason="Candidate not found")
         return
@@ -90,7 +97,13 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                 continue
             msg_type = data.get("type")
 
-            if not await sessions.touch(cid, conn_id):
+            try:
+                owner = await sessions.touch(cid, conn_id)
+            except (RedisError, OSError):
+                # Coordination store hiccup: keep the interview alive; ownership is re-checked next message.
+                logger.warning(f"Session touch failed for {cid}; continuing")
+                owner = True
+            if not owner:
                 await websocket.send_json({"type": "session_replaced"})
                 await websocket.close(code=4409, reason="Session opened elsewhere")
                 break
@@ -150,16 +163,25 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                     await enqueue_evaluation(cid)
 
             except ProviderBusy:
-                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "retry_after": 3,
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "for": msg_type, "retry_after": 3,
                                            "message": "High demand right now. Retrying your answer automatically..."})
             except LLMUnavailable:
-                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "retry_after": 10,
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "for": msg_type, "retry_after": 10,
                                            "message": "The interviewer is temporarily unavailable. Retrying..."})
             except LockBusy:
-                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "retry_after": 2,
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "for": msg_type, "retry_after": 2,
                                            "message": "Still processing your previous answer..."})
             except InterviewError as e:
                 await websocket.send_json({"type": "error", "code": e.code, "message": str(e), "turn_id": data.get("turn_id")})
+            except (PoolTimeout, OperationalError, InterfaceError):
+                logger.warning(f"Database saturated while handling {msg_type} for {cid}")
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "for": msg_type, "retry_after": 2,
+                                           "message": "High demand right now. Retrying automatically..."})
+            except (RedisError, OSError) as e:
+                # Turn writes are idempotent by turn_id, so the client can safely resend.
+                logger.warning(f"Transient coordination error for {cid}: {type(e).__name__}")
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "for": msg_type, "retry_after": 2,
+                                           "message": "Temporary hiccup. Retrying automatically..."})
 
     except WebSocketDisconnect:
         pass
