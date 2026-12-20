@@ -15,3 +15,5 @@ backend/benchmark/results/
 
 .claude/
 docs/
+dump.rdb
+backend/var/

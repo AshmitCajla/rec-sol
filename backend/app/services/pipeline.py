@@ -9,15 +9,17 @@ from fastapi import HTTPException
 logger = logging.getLogger(__name__)
 
 STAGES = ["needs_review", "reviewed", "invited", "scheduled", "in_progress", "completed", "evaluated",
-          "advanced", "hold", "rejected"]
+          "advanced", "hold", "rejected", "withdrawn"]
 DECISION_STAGES = {"advanced", "hold", "rejected"}
 
 TRANSITIONS: dict[str, set[str]] = {
     "needs_review": {"reviewed"},
     "reviewed": {"needs_review", "invited", "scheduled"},
-    "invited": {"invited", "scheduled", "in_progress"},
-    "scheduled": {"invited", "scheduled", "in_progress"},
-    "in_progress": {"completed"},
+    "invited": {"invited", "scheduled", "in_progress", "withdrawn"},
+    "scheduled": {"invited", "scheduled", "in_progress", "withdrawn"},
+    "in_progress": {"completed", "withdrawn"},
+    # The candidate ended the attempt (left, declined or withdrew consent). Recruiters may still decide.
+    "withdrawn": DECISION_STAGES | {"evaluated"},
     "completed": {"evaluated"},
     "evaluated": {"evaluated"} | DECISION_STAGES,
     "advanced": DECISION_STAGES,

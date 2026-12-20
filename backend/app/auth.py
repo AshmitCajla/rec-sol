@@ -29,14 +29,32 @@ def _encode(claims: dict, expires: timedelta) -> str:
     return jwt.encode(claims, s.jwt_secret_key, algorithm=s.jwt_algorithm)
 
 
-def create_access_token(user_id: str, org_id: str) -> str:
-    return _encode({"sub": user_id, "org": org_id, "type": "access"},
+def create_access_token(user_id: str, org_id: str, token_version: int = 0) -> str:
+    return _encode({"sub": user_id, "org": org_id, "type": "access", "tv": token_version},
                    timedelta(minutes=get_settings().access_token_expire_minutes))
 
 
-def create_refresh_token(user_id: str, org_id: str) -> str:
-    return _encode({"sub": user_id, "org": org_id, "type": "refresh"},
+def create_refresh_token(user_id: str, org_id: str, token_version: int = 0) -> str:
+    return _encode({"sub": user_id, "org": org_id, "type": "refresh", "tv": token_version, "jti": uuid.uuid4().hex},
                    timedelta(days=get_settings().refresh_token_expire_days))
+
+
+REFRESH_COOKIE = "rs_refresh"
+
+
+def set_refresh_cookie(response, token: str) -> None:
+    """Refresh token in an httpOnly cookie scoped to the auth endpoints: never readable by page scripts."""
+    s = get_settings()
+    response.set_cookie(REFRESH_COOKIE, token, max_age=s.refresh_token_expire_days * 86400, httponly=True,
+                        secure=s.refresh_cookie_secure or s.refresh_cookie_samesite == "none",
+                        samesite=s.refresh_cookie_samesite, path="/api/auth")
+
+
+def clear_refresh_cookie(response) -> None:
+    s = get_settings()
+    response.delete_cookie(REFRESH_COOKIE, path="/api/auth", httponly=True,
+                           secure=s.refresh_cookie_secure or s.refresh_cookie_samesite == "none",
+                           samesite=s.refresh_cookie_samesite)
 
 
 def create_candidate_token(candidate: Candidate) -> str:
@@ -84,10 +102,24 @@ async def get_current_user(
     payload = decode_token(creds.credentials)
     if payload.get("type") != "access" or not payload.get("sub"):
         raise HTTPException(status_code=401, detail="Invalid token type")
-    result = await db.execute(select(User).where(User.id == uuid.UUID(payload["sub"])))
+    try:
+        user_id = uuid.UUID(payload["sub"])
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
+    # Revocation: logout-everywhere, deactivation and role changes bump the user's token version.
+    if payload.get("tv", 0) != (user.token_version or 0) or str(user.org_id) != str(payload.get("org")):
+        raise HTTPException(status_code=401, detail="Session expired")
+    return user
+
+
+async def require_admin(user: User = Depends(get_current_user)) -> User:
+    from app.models import UserRole
+    if user.role != UserRole.ADMIN:
+        raise HTTPException(403, "Only organisation admins can do this")
     return user
 
 

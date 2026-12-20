@@ -24,10 +24,12 @@ def gnani(monkeypatch):
         monkeypatch.setattr(svc.settings, "gnani_api_key", fake.key)
         monkeypatch.setattr(svc, "transport", fake.transport())
         svc.reset_client()
+        svc.breaker.reset()
     monkeypatch.setattr(stt_mod, "RETRY_DELAY_SECONDS", 0)
     yield fake
     for svc in (stt_service, tts_service):
         svc.reset_client()
+        svc.breaker.reset()
 
 
 async def _rows(q, **p):
@@ -118,10 +120,12 @@ async def test_voice_turn_records_stt_llm_tts_and_end_to_end_latency(client, liv
     ws = await _ws(live_server, cid, token)
     try:
         connected, _ = await _until(ws, "connected")
-        assert connected["voice"] == {"stt": True, "tts": True}
+        assert connected["voice"]["stt"] is True and connected["voice"]["tts"] is True
         await ws.send(json.dumps({"type": "start_interview"}))
         first, _ = await _until(ws, "interviewer_message")
-        assert first["audio"]  # Gnani TTS audio from the fake
+        assert first["audio_mode"] == "rest"
+        audio, _ = await _until(ws, "interviewer_audio")  # Gnani TTS audio from the fake, after the text
+        assert audio["speech_id"] == first["speech_id"] and audio["audio"]
 
         gnani.transcripts = ["I designed an event pipeline with Kafka and retries."]
         turn = str(uuid.uuid4())
@@ -132,6 +136,8 @@ async def test_voice_turn_records_stt_llm_tts_and_end_to_end_latency(client, liv
         assert order == ["status", "transcription", "processing", "interviewer_message"]
         assert seen[0]["phase"] == "transcribing"
         assert reply["turn_id"] == turn
+        await _until(ws, "interviewer_audio")
+        await asyncio.sleep(0.2)
     finally:
         await ws.close()
 
@@ -158,6 +164,7 @@ async def test_stt_failure_offers_text_and_stores_nothing(client, live_server, g
         await _until(ws, "connected")
         await ws.send(json.dumps({"type": "start_interview"}))
         await _until(ws, "interviewer_message")
+        await _until(ws, "interviewer_audio")  # the voice is synthesised after the text
 
         gnani.fail_next = [503, 503]
         turn = str(uuid.uuid4())
@@ -183,6 +190,8 @@ async def test_stt_failure_offers_text_and_stores_nothing(client, live_server, g
         await ws.send(json.dumps({"type": "candidate_answer", "turn_id": str(uuid.uuid4()),
                                   "text": "Typed answer about queues and retries."}))
         await _until(ws, "interviewer_message")
+        await _until(ws, "interviewer_audio")
+        await asyncio.sleep(0.2)
     finally:
         await ws.close()
 
@@ -204,10 +213,10 @@ async def test_voice_unavailable_without_key(client, live_server):
     ws = await _ws(live_server, cid, token)
     try:
         connected, _ = await _until(ws, "connected")
-        assert connected["voice"] == {"stt": False, "tts": False}
+        assert connected["voice"]["stt"] is False and connected["voice"]["tts"] is False
         await ws.send(json.dumps({"type": "start_interview"}))
         first, _ = await _until(ws, "interviewer_message")
-        assert first["audio"] is None  # the browser reads the question; the text is always sent
+        assert first["audio"] is None and first["audio_mode"] == "browser"  # the browser reads the question
         await ws.send(json.dumps({"type": "candidate_answer", "turn_id": str(uuid.uuid4()), "mime": "audio/wav",
                                   "audio": base64.b64encode(make_wav(1)).decode()}))
         err, _ = await _until(ws, "error")

@@ -133,8 +133,13 @@ async def test_runtime_refuses_weak_secret_and_mock_llm_in_production():
     with pytest.raises(RuntimeError):
         Settings(environment="production", jwt_secret_key="x" * 40, redis_url="redis://x", llm_provider="mock").validate_runtime()
     ok = dict(environment="production", jwt_secret_key="x" * 40, redis_url="redis://x", llm_provider="live",
-              email_backend="smtp", smtp_host="smtp.example.test", app_base_url="https://app.example.test")
+              email_backend="smtp", smtp_host="smtp.example.test", app_base_url="https://app.example.test",
+              media_encryption_key="A" * 43)
     Settings(**ok).validate_runtime()
+    with pytest.raises(RuntimeError):  # local media storage must be encrypted outside development
+        Settings(**{**ok, "media_encryption_key": ""}).validate_runtime()
+    with pytest.raises(RuntimeError):
+        Settings(**{**ok, "media_storage_backend": "s3", "s3_bucket": ""}).validate_runtime()
     # Dev email backends never send, so production refuses them; links must point at the public site.
     for bad in ({"email_backend": "file"}, {"smtp_host": ""}, {"app_base_url": "http://localhost:3000"}):
         with pytest.raises(RuntimeError):

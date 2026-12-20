@@ -14,7 +14,7 @@ from tests.conftest import register, create_interview, invited_candidate
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-SKIP = {"pong", "processing", "transcription"}
+SKIP = {"pong", "processing", "transcription", "status", "interviewer_audio", "interviewer_audio_end", "interviewer_audio_chunk", "stt_segment", "setup_state"}
 
 
 class Session:

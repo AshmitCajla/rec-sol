@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.models import (
     Candidate, Conversation, Message, Evaluation, EvaluationEvidence, RecruiterReview, ProctoringViolation,
     AssessmentOverride,
-    ResumeUpload, EmailMessage, RecordingChunk,
+    ResumeUpload, EmailMessage,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ class PurgeCounts:
     proctoring_events: int = 0
     upload_files: int = 0
     recording_chunks: int = 0
+    recording_segments: int = 0
+    recording_objects: int = 0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -54,8 +56,12 @@ async def erase_candidate(db: AsyncSession, candidate: Candidate) -> dict:
     events = (await db.execute(
         delete(ProctoringViolation).where(ProctoringViolation.candidate_id == candidate.id)
     )).rowcount or 0
-    recording_chunks = (await db.execute(
-        delete(RecordingChunk).where(RecordingChunk.candidate_id == candidate.id))).rowcount or 0
+    from app.models import Interview, ConsentRecord
+    from app.services.recordings import delete_candidate_media
+    org_id = (await db.execute(select(Interview.org_id).where(Interview.id == candidate.interview_id))).scalar_one()
+    media = await delete_candidate_media(db, candidate.id, org_id, "erasure")
+    recording_chunks = media.chunk_rows
+    await db.execute(update(ConsentRecord).where(ConsentRecord.candidate_id == candidate.id).values(utterance=None))
     eval_ids = select(Evaluation.id).where(Evaluation.candidate_id == candidate.id)
     reviews = (await db.execute(
         update(RecruiterReview).where(RecruiterReview.evaluation_id.in_(eval_ids)).values(feedback=ERASED_TEXT)
@@ -78,7 +84,7 @@ async def erase_candidate(db: AsyncSession, candidate: Candidate) -> dict:
     candidate.session_epoch = (candidate.session_epoch or 0) + 1
     candidate.erased_at = datetime.now(timezone.utc)
     return {"messages": messages, "evidence_rows": evidence, "proctoring_events": events, "reviews_redacted": reviews,
-            "recording_chunks": recording_chunks}
+            "recording_chunks": recording_chunks, "recording_segments": media.segments, "media_objects": media.objects}
 
 
 async def purge_expired(db: AsyncSession, now: datetime | None = None, dry_run: bool = False) -> PurgeCounts:
@@ -123,12 +129,12 @@ async def purge_expired(db: AsyncSession, now: datetime | None = None, dry_run: 
         else:
             counts.proctoring_events = (await db.execute(delete(ProctoringViolation).where(q))).rowcount or 0
 
-    if s.retention_recording_days > 0:
-        q = RecordingChunk.created_at < now - timedelta(days=s.retention_recording_days)
-        if dry_run:
-            counts.recording_chunks = len((await db.execute(select(RecordingChunk.id).where(q))).all())
-        else:
-            counts.recording_chunks = (await db.execute(delete(RecordingChunk).where(q))).rowcount or 0
+    # Recording media: strict 7-10 day retention, abandoned segments, legacy chunks and orphaned objects.
+    from app.services.recordings import purge_media
+    media = await purge_media(db, now=now, dry_run=dry_run)
+    counts.recording_chunks = media.chunk_rows + media.legacy_chunks
+    counts.recording_segments = media.expired_segments
+    counts.recording_objects = media.objects + media.orphans
 
     logger.info("retention purge%s: %s", " (dry run)" if dry_run else "", counts.as_dict())
     return counts

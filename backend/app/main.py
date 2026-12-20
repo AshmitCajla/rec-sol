@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import engine
 from app.redis_client import get_redis, close_redis
-from app.routers import auth, interviews, candidates, evaluations, dashboard, recordings
+from app.routers import auth, interviews, candidates, evaluations, dashboard, recordings, org
 from app.websocket import interview_ws
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -35,8 +35,20 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With", "X-Segment-Started-At", "Range"],
+    expose_headers=["X-Total-Count", "Content-Range", "Accept-Ranges", "Content-Length"],
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 MAX_BODY_BYTES = 60 * 1024 * 1024
 
@@ -57,6 +69,7 @@ app.include_router(candidates.router)
 app.include_router(evaluations.router)
 app.include_router(dashboard.router)
 app.include_router(recordings.router)
+app.include_router(org.router)
 app.include_router(interview_ws.router)
 
 
@@ -124,4 +137,6 @@ async def metrics(request: Request):
         "stt_slots_in_use": await stt_service.limiter.in_use(),
         "tts_slots_in_use": await tts_service.limiter.in_use(),
         "turn_latency_ms_24h": await voice_metrics.summary(24),
+        "providers": {"gnani_stt": {"mode": stt_service.mode, **stt_service.breaker.state()},
+                      "gnani_tts": {"mode": tts_service.mode, **tts_service.breaker.state()}},
     }
