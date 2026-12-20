@@ -1,0 +1,116 @@
+# Rec-sol: final implementation plan
+
+Written 2026-12-20 from reading the code in this repository at commit `2e7a68d`, not from earlier summaries or commit messages. Status labels:
+
+- **VERIFIED**: tested and passed.
+- **IMPLEMENTED**: code exists; end-to-end validation pending.
+- **PARTIAL**: some of it works.
+- **BLOCKED**: needs external access.
+- **NOT IMPLEMENTED**: not built.
+
+Priority classes:
+
+- **P0**: security or the integrity of hiring decisions
+- **P1**: core recruiter workflow
+- **P2**: voice and evaluation quality
+- **P3**: scale and operations
+- **P4**: UX
+
+## 1. What exists today (checked in code)
+
+| Area | Status | Evidence |
+|---|---|---|
+| Candidate session JWT required on consent, violations, own conversation, and WebSocket | VERIFIED | `app/auth.py:get_current_candidate`, `interview_ws.py` auth frame. Tests: `test_candidate_routes_require_candidate_token`, `test_websocket_rejects_missing_and_foreign_tokens` |
+| Recruiter routes org-scoped (404 for other tenants) | VERIFIED for the routes in `test_cross_tenant_access_is_denied` | `get_org_candidate`, `get_org_interview` |
+| Blueprint draft → approved gate before invites and share links | VERIFIED | `test_invites_require_approved_blueprint`, `test_share_link_enforces_max_uses_and_approval` |
+| Atomic share-link `max_uses` | VERIFIED | `UPDATE … RETURNING` in `candidates.py`; test above |
+| Upload magic-byte check, 5 MB / 15-page limit | VERIFIED (magic bytes); IMPLEMENTED (size and pages) | `resume_service.extract_text_from_pdf`, `test_upload_rejects_non_pdf_content` |
+| Prompt-injection wrapping of resume and answers | VERIFIED (escaping); behaviour checked once with real Groq | `untrusted_block`, `test_untrusted_block_cannot_be_escaped` |
+| Blueprint-driven questions, at most 2 follow-ups, coverage tracking | VERIFIED | `tests/test_interview_flow.py` |
+| Idempotent turns, reconnect, single owner per session | VERIFIED | `test_interview_flow.py` |
+| Quote verification, `not_assessed` → NULL score, weighted overall, coverage gate | VERIFIED | `tests/test_evaluation.py` |
+| Recruiter decisions advance/hold/reject with mandatory feedback, audited | VERIFIED (API), browser e2e once | `routers/evaluations.py`, `RecruiterReviewCreate.feedback min_length=1` |
+| Redis rate limits, LLM limiter, session registry, eval queue | VERIFIED under load (mock LLM) | `docs/LOAD_TEST.md` |
+| Gnani STT/TTS | BLOCKED (no key); adapter shape unverified | `services/stt_service.py`, `tts_service.py` |
+
+## 2. Outstanding defects found in this audit
+
+### P0: security and decision integrity
+| # | Defect | Files | Fix | Acceptance test |
+|---|---|---|---|---|
+| 1 | **Candidate sessions can't be revoked.** Regenerating an invite leaves issued session tokens valid for 24 h. Tokens also don't carry the interview. | `auth.py`, `candidates.py`, `interview_ws.py`, `models.py` | Add a `session_epoch` per candidate, embedded in the token (`ep`, `iv`), and check it on every candidate route and the WS. Regenerating or erasing bumps it. | `test_regenerated_invite_revokes_old_sessions`, `test_expired_and_tampered_candidate_tokens_rejected`, `test_token_for_other_interview_rejected` |
+| 2 | **Invites never expire** unless the whole interview expires. | `candidates.py`, `models.py`, `config.py` | `invite_expires_at` (default `INVITE_TTL_DAYS=14`), set on create and regenerate, checked on redemption | `test_expired_invite_rejected` |
+| 3 | **Client-spoofable rate limits.** With `TRUST_PROXY_HEADERS` on, the leftmost `X-Forwarded-For` is used, which the client sets. | `ratelimit.py` | Use the entry appended by our own proxy (`TRUSTED_PROXY_HOPS`, counted from the right) | `test_forwarded_for_uses_proxy_appended_address` |
+| 4 | **Login brute force across IPs.** Only a per-IP limit exists. | `routers/auth.py` | Add a per-account failure limit | `test_login_limited_per_account_across_ips` |
+| 5 | **`/api/metrics` is public.** | `main.py`, `config.py` | Require a `METRICS_TOKEN` bearer token. With no token set, it is refused outside development. | `test_metrics_requires_token` |
+| 6 | **Comparison mixes blueprint versions silently.** | `routers/evaluations.py`, review UI | Return `rubric_version` per row and a `mixed_versions` warning; show the warning in the UI | `test_comparison_flags_mixed_rubric_versions` |
+| 7 | **No retention or erasure.** Resumes, transcripts and proctoring events are kept forever. | new `services/privacy.py`, `routers/candidates.py`, worker | `DELETE /api/candidates/{id}/personal-data` (audited, PII-free tombstone) plus a retention job driven by `RETENTION_*_DAYS`. Document the data inventory. | `test_candidate_erasure_removes_pii_and_revokes_access`, `test_retention_purges_only_expired_records`, `test_erasure_is_org_scoped` |
+| 8 | **"Request another interview" decision missing.** Only advance/hold/reject exist. | `schemas.py`, review UI | Add the `reinterview` decision. Override reason stays mandatory. | `test_review_decisions_and_override_audit` |
+
+### P1: core workflow (not yet built)
+- Jobs lack a description, seniority, required/optional skills, years of experience and difficulty. Interviews carry only title, role, company and criteria. NOT IMPLEMENTED.
+- The blueprint editor covers question text and competency only. It can't edit concepts, rubric, difficulty, question or competency weights, or required coverage, and has no preview. PARTIAL.
+- **Blueprint versioning:** the blueprint is locked once candidates start (409), but no new version is created. Lifecycle states `active`/`completed` don't exist. PARTIAL.
+- **Resume pipeline:**
+  - DOCX: NOT IMPLEMENTED
+  - OCR: NOT IMPLEMENTED
+  - background parsing jobs with progress and retry: NOT IMPLEMENTED (parsing runs in the request)
+  - per-field confidence and source tracing: NOT IMPLEMENTED
+  - phone, education and projects: NOT IMPLEMENTED
+- **Candidate pipeline stages** (Uploaded → … → Advanced/Hold/Rejected): only PENDING/IN_PROGRESS/COMPLETED/EXPIRED plus a decision field. There's no search and no stage filters. PARTIAL.
+- **Email invitations, reminders and delivery status:** NOT IMPLEMENTED. Links are copied by hand.
+- **Organisation and user settings:** inviting teammates into an org isn't possible. NOT IMPLEMENTED.
+
+### P2: interview intelligence, voice, evaluation
+- **Resume-claim follow-ups:** only verified skills are used in phrasing. Follow-ups don't probe specific project claims. PARTIAL.
+- **Adaptive branches:** repeat and clarify requests aren't handled explicitly. PARTIAL.
+- **Explicit state machine** (Invited/Reconnecting/Speaking/Failed): states exist only partly, and transitions aren't centrally validated. PARTIAL.
+- **Gnani:** request and response shapes are unverified, and there's no mock server contract test. BLOCKED, with the mock path NOT IMPLEMENTED.
+- **Latency metrics** for STT, LLM, TTS and end-to-end: NOT IMPLEMENTED.
+- **Evaluation benchmark framework** (dataset schema, agreement metrics): NOT IMPLEMENTED. The labelled data must come from humans, so that part is BLOCKED.
+
+### P3: scale and operations
+- **Per-provider quotas:** there's one global limiter. Groq and OpenRouter need independent concurrency, RPM and TPM limits. NOT IMPLEMENTED.
+- **Circuit breaker:** per process. PARTIAL.
+- **Request IDs and structured logs:** NOT IMPLEMENTED.
+- **Error tracking and metrics export:** NOT IMPLEMENTED.
+- **CI pipeline:** NOT IMPLEMENTED.
+- **Dockerfile:** runs as root, no worker entry, no graceful-shutdown settings. PARTIAL.
+- **Soak and chaos tests** (process kill, Redis down, provider 429 under load) and a separate client/server load run: NOT IMPLEMENTED or BLOCKED by hardware.
+
+### P4: UX
+- **Missing pieces:** global navigation, toasts, confirm dialogs, empty and error states, settings page, accessible voice state indicator (`Listening → Transcribing → Thinking → Speaking`). PARTIAL.
+
+## 3. Ten highest-priority issues
+1. Candidate session revocation and interview scoping (#1). P0.
+2. Invite expiry (#2). P0.
+3. Spoofable proxy IP in rate limits (#3). P0.
+4. Per-account login limiting (#4). P0.
+5. Retention and erasure controls plus data inventory (#7). P0.
+6. Metrics endpoint authentication (#5). P0.
+7. Rubric-version-safe comparison and `reinterview` decision (#6, #8). P0.
+8. CI pipeline running backend tests, type check, lint, build and migrations on every PR. P0 release gate.
+9. Background resume-parsing jobs with progress, retry and DOCX support. P1.
+10. Per-provider LLM quota tracking (concurrency, RPM, TPM), so the fallback provider has its own budget. P3, but it blocks honest capacity claims.
+
+## 4. Sequence and acceptance criteria
+| Phase | Scope | Done when |
+|---|---|---|
+| 1. P0 security and privacy | Items 1–8 above | Each named test passes; the full suite passes; migration round-trips on a clean DB and upgrades the dev DB without data loss |
+| 2. Recruiter workflow | Job fields, blueprint editor and versioning, background parsing with DOCX/OCR, pipeline stages, email outbox with a dev mailer | API tests for each transition; a browser e2e run of job → blueprint → upload → correct → invite |
+| 3. Interview intelligence | Claim-probing follow-ups from verified profiles, repeat and clarify intents, validated state transitions | Interview-flow tests for each branch; identical core questions across two candidates |
+| 4. Voice | Gnani adapter against the official docs plus a mock server contract test, latency metrics, UI states | Contract test passes against the mock. Real-provider check is BLOCKED until a key is provided. |
+| 5. Evaluation | Benchmark dataset schema and metrics runner, override audit UI | The runner computes agreement metrics on a synthetic fixture, marked as such. Real benchmark PENDING. |
+| 6. Scale and ops | Per-provider quotas, request IDs and JSON logs, CI, hardened Dockerfile, soak and chaos scripts | Tests for quota isolation; CI green; documented soak run |
+| 7. UX | Navigation, toasts, dialogs, states, settings | `tsc`, `eslint`, `next build` clean; browser walkthrough |
+
+## 5. External dependencies and blockers
+- Rotation of the Groq and OpenRouter keys. Owner action; not claimed as done.
+- Gnani API key and access to the official API docs, needed for live voice verification.
+- An SMTP or email provider account. Without one, the dev mailer (a local outbox) is the only delivery path.
+- 30–50 human-reviewed transcripts for the evaluation benchmark.
+- Paid LLM, STT and TTS quotas, plus separate client and server machines, for any capacity claim beyond connected sessions.
+- A legal assessment before any DPDP or GDPR compliance claim.
+
+## 6. Progress log
+Updated as each phase lands. Each entry gives the command and its result.
