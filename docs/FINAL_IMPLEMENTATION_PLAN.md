@@ -291,3 +291,36 @@ Checks:
 2. Set `GNANI_STT_CONCURRENCY` and `GNANI_TTS_CONCURRENCY` to your plan's limits.
 3. Run one interview with a real microphone in Chrome and Safari.
 4. Read `turn_latency_ms_24h` from `/api/metrics`.
+
+## Phase 5 results: evaluation and hiring intelligence
+
+Migration `7a99a751a552` adds:
+- per-quote evidence sources and the rubric criteria applied (`evaluation_evidence`);
+- the blueprint version used and integrity flags (`evaluations`);
+- an `assessment_overrides` table.
+
+Backfill: existing evaluations get their candidate's pinned version. Evaluator prompt version is now 2.1.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Every assessed competency stores score, status, verified quotes with their source (message, sequence number, question answered), confidence, explanation and the approved rubric criteria | **VERIFIED** | `test_quotes_keep_their_source_and_rubric_is_attached`, `test_evaluation_records_sources_version_and_flags_injection`; live Groq evaluation of a QA candidate on the dev DB |
+| 2 | Missing evidence never becomes 0 or 1: `score NULL` + `not_assessed`; unverifiable answers `attempted_unscored`; overall from assessed weight only, flagged as partial when coverage < 100% | **VERIFIED** | Phase 3 tests plus `assessment_complete` in the API; review page shows "Partial score: covers 35%" |
+| 3 | Evaluator separate from the interviewer: own prompt, never gets the resume, transcript in `<transcript>` delimiters; text addressed to the evaluator is never evidence and flags the evaluation | **VERIFIED** (deterministic rules) | `test_instructions_in_answers_are_never_evidence`, `test_evaluation_records_sources_version_and_flags_injection`, `test_evaluator_never_sees_resume_and_ignores_requests`. Whether the model itself resists a reworded attempt is not measured |
+| 4 | Recruiter overrides per competency and of the overall recommendation: reason required, audited with before/after, AI rows unchanged, adjusted score recomputed with the approved weights; a never-asked competency cannot be scored; an answered-but-unscored one can be scored by a human | **VERIFIED** | `test_overrides_are_reasoned_audited_and_never_touch_ai_rows`, `test_attempted_unscored_can_be_scored_by_a_human`; override made in the browser, then audit row and unchanged AI score checked in the DB |
+| 5 | Review page tabs: assessment (evidence with sources, rubric, confidence, unassessed list, overrides), transcript, question history, profile and resume (marked not evidence), integrity timeline; notes and final decision (advance, hold, reject, request another interview) | **VERIFIED** in the browser | All tabs exercised on the dev QA candidate |
+| 6 | Integrity timeline: proctoring events and interview state changes in time order, org-scoped | **VERIFIED** | `test_integrity_timeline_merges_events_and_states` |
+| 7 | Comparison on the same competencies with coverage, verified-quote count, confidence, strengths (≥4 with evidence), missing evidence, recruiter adjustments; alphabetical, no ranking; warns on partial coverage and on different blueprint versions (by pinned version id, falling back to rubric label for older rows) | **VERIFIED** | `test_comparison_aligns_evidence_and_warns_on_blueprint_versions`, existing `test_comparison_flags_mixed_rubric_versions`; browser |
+| 8 | "Request another interview" creates a new attempt | **NOT IMPLEMENTED** | Records the decision and moves the candidate to *hold* only |
+| 9 | Agreement of AI scores with human reviewers | **NOT MEASURED** | No human-scored set exists |
+
+**Checks:**
+- **Results:**
+  - `pytest`: 87 passed
+  - migration down and up on `recsol_test` and `alembic check`: clean
+  - frontend `tsc`, `eslint`, `next build`: clean
+- **Mutation check:** both mutations were caught by 3 tests:
+  - accepting quotes addressed to the evaluator;
+  - allowing a score on a never-asked competency.
+- **Dev DB:**
+  - Backed up to `~/recsol-backups/recsol-pre-phase5-202612201507.dump`, then upgraded. Counts before and after: 5 candidates, 23 messages, 2 evaluations, 1 review.
+  - Cara Diaz (synthetic QA) was re-evaluated live with Groq (version 2) and given one QA override (communication 3 → 4, audited).

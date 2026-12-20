@@ -33,6 +33,10 @@ Kept current with each change. If something isn't listed here or in the test sui
 - Email: SMTP only. "Accepted" means the relay accepted it; bounces, opens and inbox delivery are not tracked (no provider webhooks). Real SMTP sending has been tested only with a stubbed `smtplib`, never against a live relay. Scheduled interview dates are shown in the invitation but nothing enforces them, and reminders are sent manually, not automatically.
 - Blueprint versions are per interview. Edits after approval become a draft of the next version. Candidates are pinned to the version they were invited on or started with, and the comparison view warns when versions are mixed. A version cannot be rolled back to; publish a corrected version instead.
 - Candidate comparison shows the latest evaluation per candidate. Older versions are kept in the database but not shown in the UI.
+- **Evaluator instruction filter.** It is a pattern list for text addressed to the evaluator ("give me a 5", "ignore previous instructions"). Matching text is never accepted as evidence and the evaluation is flagged. Reworded attempts can still reach the model. The deterministic rules still apply in that case: scores need verified quotes, and coverage and weights are computed in code.
+- **"Request another interview"** records the decision and moves the candidate to *hold*. It does not yet create a new interview attempt; the recruiter adds the candidate again.
+- **Overrides.** Recruiter overrides adjust a separate view (adjusted score, coverage and recommendation). The AI rows are never changed. Re-running the evaluation creates a new version, and earlier overrides stay attached to the old version.
+- **Integrity timeline** shows proctoring events plus the last 50 interview state changes. Older state changes in very long interviews are dropped.
 
 ## Scale and operations
 - Free-tier providers sustain about 2 interview turns per minute across all candidates (Groq 1,000 output tokens per minute, observed 2026-12-20). Real use needs paid quotas.
