@@ -263,6 +263,7 @@ export interface ProctoringPolicy {
   monitored: string[];
   blocks_copy_paste_in_page: boolean;
   transmitted: string[];
+  recorded?: string[];
   not_recorded: string[];
   cannot_detect: string[];
 }
@@ -289,6 +290,17 @@ export interface PublicInterview {
   proctoring_mode: "strict" | "standard" | "off";
 }
 
+export interface RecordingSegment {
+  kind: "session" | "screen";
+  segment: string;
+  mime: string;
+  chunks: number;
+  bytes: number;
+  started_at: string;
+  ended_at: string;
+  complete: boolean;
+}
+
 export interface DashboardPerson {
   id: string;
   name: string;
@@ -313,6 +325,16 @@ export interface DashboardSummary {
 
 export const api = {
   dashboard: () => request<DashboardSummary>("/api/dashboard"),
+  listRecordings: (candidateId: string) => request<RecordingSegment[]>(`/api/candidates/${candidateId}/recordings`),
+  fetchRecording: async (candidateId: string, kind: string, segment: string): Promise<Blob> =>
+    (await authedFetch(`/api/candidates/${candidateId}/recordings/${kind}/${segment}`)).blob(),
+  uploadRecordingChunk: async (candidateId: string, token: string, kind: string, segment: number, seq: number,
+                               blob: Blob, mime: string): Promise<void> => {
+    const res = await fetch(`${API_URL}/api/candidates/${candidateId}/recordings/${kind}/${segment}/${seq}`, {
+      method: "POST", body: blob, headers: { Authorization: `Bearer ${token}`, "Content-Type": mime },
+    });
+    if (!res.ok) throw new ApiError(res.status, `Recording upload failed (${res.status})`);
+  },
   register: (data: { email: string; name: string; password: string; organization_name?: string }) =>
     request<{ access_token: string; refresh_token: string }>("/api/auth/register", { method: "POST", body: data, token: null }),
   login: (data: { email: string; password: string }) =>

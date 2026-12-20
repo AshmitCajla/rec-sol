@@ -32,9 +32,11 @@ async def test_policy_per_mode_and_accommodation():
     assert acc["required"] == [] and acc["blocks_copy_paste_in_page"] is False and acc["monitored"]
     assert required_signals("strict", True) == set()
     assert "The camera is not used" in acc["not_recorded"]
-    # Disclosures: video and screen are never recorded; browsers cannot see app switching.
-    assert any("never uploaded or recorded" in x for x in strict["not_recorded"])
-    assert any("Screen contents" in x for x in strict["not_recorded"])
+    # Disclosures: the recording covers exactly what the mode uses; browsers cannot see app switching.
+    assert any("camera video" in x.lower() for x in strict["recorded"])
+    assert any("shared screen" in x for x in strict["recorded"])
+    assert not any("camera" in x.lower() or "screen" in x for x in off["recorded"][:-1])
+    assert any("microphone" in x for x in off["recorded"])
     assert any("Alt+Tab" in x for x in strict["cannot_detect"])
     assert not any("event" in x for x in off["transmitted"])
 

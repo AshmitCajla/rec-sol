@@ -2,7 +2,7 @@ import uuid
 import enum
 from datetime import datetime
 from sqlalchemy import (
-    Column, String, Integer, Float, Boolean, DateTime, Text, ForeignKey, LargeBinary,
+    Column, String, Integer, BigInteger, Float, Boolean, DateTime, Text, ForeignKey, LargeBinary,
     Enum as SAEnum, UniqueConstraint, Index, func
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -375,6 +375,27 @@ class ProctoringViolation(Base):
     timestamp = Column(DateTime(timezone=True), server_default=func.now())
 
     candidate = relationship("Candidate", backref="violations")
+
+
+class RecordingChunk(Base):
+    """One piece of a session recording, uploaded by the candidate's browser every few seconds.
+
+    kind: "session" (camera video, if used, plus the conversation audio) or "screen" (shared screen, strict mode).
+    segment: one continuous recording (a page refresh or a camera restart starts a new one); its chunks, joined in
+    seq order, form a playable WebM file.
+    """
+    __tablename__ = "recording_chunks"
+    __table_args__ = (UniqueConstraint("candidate_id", "kind", "segment", "seq", name="uq_recording_chunk"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
+    kind = Column(String(16), nullable=False)
+    segment = Column(BigInteger, nullable=False)
+    seq = Column(Integer, nullable=False)
+    mime = Column(String(100), nullable=False)
+    size = Column(Integer, nullable=False)
+    data = Column(LargeBinary, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class AuditLog(Base):

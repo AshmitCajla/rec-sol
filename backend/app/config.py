@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     retention_resume_days: int = 180
     retention_transcript_days: int = 365
     retention_proctoring_days: int = 90
+    retention_recording_days: int = 90
+    # Session recordings (camera + conversation audio, and the shared screen in strict mode), stored in Postgres.
+    recording_enabled: bool = True
+    recording_max_chunk_bytes: int = 4 * 1024 * 1024
+    recording_max_candidate_mb: int = 150
 
     llm_provider: str = "live"  # live | mock (mock is refused in production)
     llm_mock_latency_ms: int = 0

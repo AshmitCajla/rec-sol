@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionRecorder } from "@/hooks/useSessionRecorder";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type CandidateEntry } from "@/lib/api";
 import { useVoiceInterview } from "@/hooks/useVoiceInterview";
@@ -164,6 +165,11 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
     policy: entry.proctoring_policy, onSignals,
   });
   const { monitor, stop } = proctor;
+  const recorder = useSessionRecorder({
+    candidateId: entry.candidate_id, token: entry.session_token,
+    active: step === "interview" && voice.phase !== "completed" && !!policy?.recorded?.length,
+    camera: proctor.camera, screen: proctor.screen, interviewerAudio: voice.interviewerAudio,
+  });
 
   const inInterview = step === "interview";
   const completed = voice.phase === "completed";
@@ -203,6 +209,7 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
           <h2 className="font-semibold">Before you start</h2>
           <ul className="space-y-2 text-muted-foreground list-disc pl-5">
             <li>An <strong className="text-foreground">AI interviewer</strong> asks the questions. Your answers are transcribed and stored.</li>
+            {!!policy?.recorded?.length && <li>The interview is <strong className="text-foreground">recorded</strong>{proctor.needsCamera ? " (camera and audio" + (proctor.needsScreen ? ", plus your shared screen)" : ")") : " (audio)"} for the hiring team to review.</li>}
             <li>An AI evaluation is produced from the transcript; <strong className="text-foreground">a person on the hiring team makes every decision</strong>.</li>
             {proctor.needsCamera && <li>Your camera must stay on.</li>}
             {proctor.needsScreen && <li>You will share your entire screen.</li>}
@@ -218,11 +225,15 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
           </ul>
           {policy && (
             <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer text-foreground">What is sent, what is not recorded, and what cannot be detected</summary>
+              <summary className="cursor-pointer text-foreground">What is sent, what is recorded, and what cannot be detected</summary>
               <div className="mt-2 space-y-2">
                 <p className="font-medium text-foreground">Sent to the hiring team&apos;s system</p>
                 <ul className="list-disc pl-5 space-y-0.5">{policy.transmitted.map((t) => <li key={t}>{t}</li>)}</ul>
-                <p className="font-medium text-foreground">Not recorded</p>
+                {!!policy.recorded?.length && <>
+                  <p className="font-medium text-foreground">Recorded</p>
+                  <ul className="list-disc pl-5 space-y-0.5">{policy.recorded.map((t) => <li key={t}>{t}</li>)}</ul>
+                </>}
+                {policy.not_recorded.length > 0 && <p className="font-medium text-foreground">Not recorded</p>}
                 <ul className="list-disc pl-5 space-y-0.5">{policy.not_recorded.map((t) => <li key={t}>{t}</li>)}</ul>
                 {policy.monitored.length > 0 && <>
                   <p className="font-medium text-foreground">What a browser cannot see or block</p>
@@ -326,6 +337,7 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
         <span className="font-medium text-sm">{entry.title}</span>
         <div className="flex items-center gap-3 text-xs">
           {voice.connection !== "connected" && <span className="text-amber-500">{voice.connection === "reconnecting" ? "Reconnecting…" : "Connecting…"}</span>}
+          {recorder.recording && <span className="inline-flex items-center gap-1.5 text-red-400"><span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />Recording</span>}
           {proctor.eventCount > 0 && <span className="text-muted-foreground">{proctor.eventCount} event{proctor.eventCount === 1 ? "" : "s"} logged</span>}
           {voice.voice.stt && (
             <button

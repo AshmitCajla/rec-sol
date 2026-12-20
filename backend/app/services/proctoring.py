@@ -8,6 +8,8 @@ What a browser can and cannot do, stated plainly:
     developer tools can only be guessed at from keyboard shortcuts.
 Events are signals for a human reviewer, never proof of misconduct, and never part of the score.
 """
+from app.config import get_settings
+
 
 MODES = ("strict", "standard", "off")
 
@@ -35,6 +37,29 @@ def required_signals(mode: str, accommodated: bool) -> set[str]:
     return {"camera", "screen"} if mode == "strict" else {"camera"}
 
 
+def _recorded(required: list[str]) -> list[str]:
+    if not get_settings().recording_enabled:
+        return []
+    days = get_settings().retention_recording_days
+    return [
+        "A recording of the whole interview: your microphone and the AI interviewer's voice",
+        *(["Your camera video, for the whole interview"] if "camera" in required else []),
+        *(["Your shared screen, for the whole interview"] if "screen" in required else []),
+        "Only the hiring team can watch it" + (f"; it is deleted after {days} days" if days > 0 else ""),
+    ]
+
+
+def _not_recorded(required: list[str]) -> list[str]:
+    recording = get_settings().recording_enabled
+    return [
+        *(["The camera is not used"] if "camera" not in required else
+          [] if recording else ["Camera video: shown only to you, never uploaded or recorded"]),
+        *(["Screen contents: only whether sharing is active is checked"] if "screen" in required and not recording else []),
+        *([] if recording else
+          ["Voice recordings: sent to the speech-to-text provider for transcription and not stored by Rec-sol"]),
+    ]
+
+
 def policy(mode: str, accommodated: bool = False) -> dict:
     mode = mode if mode in MODES else "standard"
     required = sorted(required_signals(mode, accommodated))
@@ -50,14 +75,10 @@ def policy(mode: str, accommodated: bool = False) -> dict:
         "transmitted": [
             "Your answers (typed text, or the transcript of what you said)",
             *(["The type and time of integrity events, such as leaving fullscreen or switching tabs"] if mode != "off" else []),
-            *(["Whether your camera and screen share are on or off (not the video itself)"] if required else []),
+            *(["Whether your camera and screen share are on or off"] if required else []),
         ],
-        "not_recorded": [
-            ("Camera video: shown only to you, never uploaded or recorded" if "camera" in required
-             else "The camera is not used"),
-            *(["Screen contents: only whether sharing is active is checked"] if "screen" in required else []),
-            "Voice recordings: sent to the speech-to-text provider for transcription and not stored by Rec-sol",
-        ],
+        "recorded": _recorded(required),
+        "not_recorded": _not_recorded(required),
         "cannot_detect": [
             "Switching to other applications (Alt+Tab or Cmd+Tab) beyond this page losing focus",
             "Other devices, people in the room, or what is on another screen",

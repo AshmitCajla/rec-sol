@@ -69,6 +69,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const tapRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const lastSpokenRef = useRef<{ text: string; audio: string | null } | null>(null);
   const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectRef = useRef<() => void>(() => {});
@@ -84,6 +85,18 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     setAudioPlaying(false);
   }, []);
 
+  const audioContext = useCallback(() => {
+    audioCtxRef.current ??= new AudioContext();
+    return audioCtxRef.current;
+  }, []);
+
+  // A copy of everything the interviewer says, for the session recording.
+  const interviewerAudio = useCallback((): MediaStream | null => {
+    if (typeof AudioContext === "undefined") return null;
+    tapRef.current ??= audioContext().createMediaStreamDestination();
+    return tapRef.current.stream;
+  }, [audioContext]);
+
   const speak = useCallback((text: string, audioB64: string | null) => {
     stopSpeaking();
     lastSpokenRef.current = { text, audio: audioB64 };
@@ -93,14 +106,14 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     }
     try {
       const bytes = Uint8Array.from(atob(audioB64), (c) => c.charCodeAt(0));
-      audioCtxRef.current ??= new AudioContext();
-      const ctx = audioCtxRef.current;
+      const ctx = audioContext();
       void ctx.resume();
       setAudioPlaying(true);
       ctx.decodeAudioData(bytes.buffer, (buffer) => {
         const src = ctx.createBufferSource();
         src.buffer = buffer;
         src.connect(ctx.destination);
+        if (tapRef.current) src.connect(tapRef.current); // the session recording hears the interviewer too
         src.onended = () => {
           if (sourceRef.current === src) sourceRef.current = null;
           setAudioPlaying(false);
@@ -111,7 +124,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     } catch {
       speakWithBrowser(text, setAudioPlaying);
     }
-  }, [stopSpeaking]);
+  }, [stopSpeaking, audioContext]);
 
   // Repeat the last question locally: no server turn, so it never counts against the candidate.
   const replayQuestion = useCallback(() => {
@@ -362,7 +375,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   return {
     connection, phase, messages, notice, voice, requiredSignals, missingSignals, isRecording, audioPlaying, voiceProblem,
     connect, loadHistory, sendTextAnswer, startRecording, stopRecording, sendSignals, endInterview,
-    replayQuestion, stopSpeaking, clearVoiceProblem,
+    replayQuestion, stopSpeaking, clearVoiceProblem, interviewerAudio,
     hasPendingTurn: () => pendingRef.current !== null,
   };
 }

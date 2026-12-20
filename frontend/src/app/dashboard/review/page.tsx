@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { api, type Candidate, type Evaluation, type Interview } from "@/lib/api";
+import { api, type Candidate, type Evaluation, type Interview, type RecordingSegment } from "@/lib/api";
 
 type Comparison = Awaited<ReturnType<typeof api.getComparison>>;
 type Review = Awaited<ReturnType<typeof api.listReviews>>[number];
@@ -30,9 +30,9 @@ export default function ReviewPage() {
   );
 }
 
-type Tab = "assessment" | "transcript" | "questions" | "profile" | "integrity";
+type Tab = "assessment" | "transcript" | "recording" | "questions" | "profile" | "integrity";
 const TABS: Array<[Tab, string]> = [
-  ["assessment", "Assessment"], ["transcript", "Transcript"], ["questions", "Question history"],
+  ["assessment", "Assessment"], ["transcript", "Transcript"], ["recording", "Recording"], ["questions", "Question history"],
   ["profile", "Profile & resume"], ["integrity", "Integrity timeline"],
 ];
 
@@ -56,6 +56,73 @@ function OverrideForm({ onSubmit }: { onSubmit: (score: number, reason: string) 
           className="h-7 px-3 rounded-md bg-primary text-primary-foreground text-xs disabled:opacity-50">Save override</button>
         <button onClick={() => setOpen(false)} className="h-7 px-3 rounded-md border text-xs">Cancel</button>
       </div>
+    </div>
+  );
+}
+
+function RecordingPanel({ candidateId }: { candidateId: string }) {
+  const [segments, setSegments] = useState<RecordingSegment[] | null>(null);
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const made: string[] = [];
+    api.listRecordings(candidateId).then(async (list) => {
+      if (cancelled) return;
+      setSegments(list);
+      for (const s of list) {
+        try {
+          const url = URL.createObjectURL(await api.fetchRecording(candidateId, s.kind, s.segment));
+          made.push(url);
+          if (cancelled) return;
+          setUrls((u) => ({ ...u, [`${s.kind}:${s.segment}`]: url }));
+        } catch {
+          if (!cancelled) setError("Some recordings could not be loaded.");
+        }
+      }
+    }).catch(() => !cancelled && setSegments([]));
+    return () => {
+      cancelled = true;
+      made.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [candidateId]);
+
+  if (segments === null) return <p className="text-sm text-muted-foreground">Loading recordings…</p>;
+  if (!segments.length) return <p className="text-sm text-muted-foreground">No recording for this interview. Recordings exist for interviews taken after recording was enabled, once the candidate consented.</p>;
+  const mins = (s: RecordingSegment) => Math.max(1, Math.round((new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 60000));
+  return (
+    <div className="space-y-4 text-sm">
+      <p className="text-xs text-muted-foreground">
+        The candidate was told the interview is recorded. Use it together with the transcript and integrity timeline: look for
+        reading from another screen, long silences followed by polished answers, or someone else speaking. These are judgement calls for a person, not proof.
+      </p>
+      {error && <p className="text-xs text-destructive">{error}</p>}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {segments.map((s) => {
+          const key = `${s.kind}:${s.segment}`;
+          const isVideo = s.mime.startsWith("video");
+          return (
+            <div key={key} className="rounded-lg border bg-card p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium">{s.kind === "screen" ? "Shared screen" : isVideo ? "Camera and conversation" : "Conversation audio"}</span>
+                <span className="text-muted-foreground">
+                  {new Date(s.started_at).toLocaleTimeString()} · ~{mins(s)} min · {(s.bytes / 1024 / 1024).toFixed(1)} MB
+                </span>
+              </div>
+              {!urls[key] ? (
+                <div className="h-48 rounded bg-muted animate-pulse" />
+              ) : isVideo ? (
+                <video src={urls[key]} controls preload="metadata" className="w-full rounded bg-black" />
+              ) : (
+                <audio src={urls[key]} controls className="w-full" />
+              )}
+              {!s.complete && <p className="text-[11px] text-amber-400">Part of this recording did not upload (network loss); playback stops at the gap.</p>}
+            </div>
+          );
+        })}
+      </div>
+      {segments.length > 1 && <p className="text-xs text-muted-foreground">Several parts appear when the page was reloaded or the camera restarted.</p>}
     </div>
   );
 }
@@ -272,6 +339,8 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
           {transcript.length === 0 && <p className="text-muted-foreground">No transcript.</p>}
         </div>
       )}
+
+      {tab === "recording" && <RecordingPanel candidateId={candidateId} />}
 
       {tab === "questions" && (
         <ol className="space-y-2 text-sm list-decimal pl-5">

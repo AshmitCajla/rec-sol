@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.models import (
     Candidate, Conversation, Message, Evaluation, EvaluationEvidence, RecruiterReview, ProctoringViolation,
     AssessmentOverride,
-    ResumeUpload, EmailMessage,
+    ResumeUpload, EmailMessage, RecordingChunk,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ class PurgeCounts:
     evidence_rows: int = 0
     proctoring_events: int = 0
     upload_files: int = 0
+    recording_chunks: int = 0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -53,6 +54,8 @@ async def erase_candidate(db: AsyncSession, candidate: Candidate) -> dict:
     events = (await db.execute(
         delete(ProctoringViolation).where(ProctoringViolation.candidate_id == candidate.id)
     )).rowcount or 0
+    recording_chunks = (await db.execute(
+        delete(RecordingChunk).where(RecordingChunk.candidate_id == candidate.id))).rowcount or 0
     eval_ids = select(Evaluation.id).where(Evaluation.candidate_id == candidate.id)
     reviews = (await db.execute(
         update(RecruiterReview).where(RecruiterReview.evaluation_id.in_(eval_ids)).values(feedback=ERASED_TEXT)
@@ -74,7 +77,8 @@ async def erase_candidate(db: AsyncSession, candidate: Candidate) -> dict:
     candidate.invite_expires_at = None
     candidate.session_epoch = (candidate.session_epoch or 0) + 1
     candidate.erased_at = datetime.now(timezone.utc)
-    return {"messages": messages, "evidence_rows": evidence, "proctoring_events": events, "reviews_redacted": reviews}
+    return {"messages": messages, "evidence_rows": evidence, "proctoring_events": events, "reviews_redacted": reviews,
+            "recording_chunks": recording_chunks}
 
 
 async def purge_expired(db: AsyncSession, now: datetime | None = None, dry_run: bool = False) -> PurgeCounts:
@@ -118,6 +122,13 @@ async def purge_expired(db: AsyncSession, now: datetime | None = None, dry_run: 
             counts.proctoring_events = len((await db.execute(select(ProctoringViolation.id).where(q))).all())
         else:
             counts.proctoring_events = (await db.execute(delete(ProctoringViolation).where(q))).rowcount or 0
+
+    if s.retention_recording_days > 0:
+        q = RecordingChunk.created_at < now - timedelta(days=s.retention_recording_days)
+        if dry_run:
+            counts.recording_chunks = len((await db.execute(select(RecordingChunk.id).where(q))).all())
+        else:
+            counts.recording_chunks = (await db.execute(delete(RecordingChunk).where(q))).rowcount or 0
 
     logger.info("retention purge%s: %s", " (dry run)" if dry_run else "", counts.as_dict())
     return counts
