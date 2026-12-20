@@ -59,14 +59,16 @@ export default function CreateInterviewPage() {
   const [company, setCompany] = useState("");
   const [criteria, setCriteria] = useState("");
   const [timeBudget, setTimeBudget] = useState(30);
+  const [proctoringMode, setProctoringMode] = useState<"strict" | "standard" | "off">("standard");
+  const [weights, setWeights] = useState<{ competency: string; weight: number }[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [shareLink, setShareLink] = useState("");
 
   const applyTemplate = (key: string) => {
     const t = TEMPLATES[key];
     setRole(t.role);
     setCriteria(t.criteria.join(", "));
+    setWeights(t.weights);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -80,45 +82,16 @@ export default function CreateInterviewPage() {
         company,
         criteria: criteria.split(",").map((c) => c.trim()).filter(Boolean),
         time_budget_minutes: timeBudget,
+        proctoring_mode: proctoringMode,
+        ...(weights ? { competency_weights: weights } : {}),
       });
-      setShareLink(result.share_link);
+      if (result.share_link) sessionStorage.setItem(`share_link:${result.id}`, result.share_link);
+      router.push(`/dashboard/interviews/${result.id}`);
     } catch (err) {
-      setError("Failed to create interview");
-    } finally {
+      setError(err instanceof Error ? err.message : "Failed to create interview");
       setLoading(false);
     }
   };
-
-  if (shareLink) {
-    const fullLink = `${typeof window !== "undefined" ? window.location.origin : ""}${shareLink}`;
-    return (
-      <div className="min-h-screen flex items-center justify-center px-4">
-        <div className="max-w-md w-full space-y-6 text-center">
-          <div className="h-14 w-14 rounded-full bg-green-500/10 flex items-center justify-center mx-auto">
-            <svg className="h-7 w-7 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-          </div>
-          <h1 className="text-2xl font-bold">Interview Created!</h1>
-          <p className="text-muted-foreground">Share this link with candidates:</p>
-          <div className="rounded-lg border bg-muted/50 p-4">
-            <code className="text-sm break-all">{fullLink}</code>
-          </div>
-          <button
-            onClick={() => navigator.clipboard.writeText(fullLink)}
-            className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-6 text-sm font-medium transition-colors"
-          >
-            Copy Link
-          </button>
-          <div>
-            <Link href="/dashboard" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
-              Back to Dashboard
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-background">
@@ -134,7 +107,7 @@ export default function CreateInterviewPage() {
 
       <div className="max-w-3xl mx-auto px-6 py-8">
         <h1 className="text-2xl font-bold mb-2">Create Interview</h1>
-        <p className="text-muted-foreground mb-8">Set up a new technical screening interview.</p>
+        <p className="text-muted-foreground mb-8">Step 1 of 2. Next you review and approve the assessment blueprint before inviting candidates.</p>
 
         <div className="mb-6">
           <p className="text-sm font-medium mb-3">Quick Templates</p>
@@ -210,18 +183,41 @@ export default function CreateInterviewPage() {
               type="number"
               value={timeBudget}
               onChange={(e) => setTimeBudget(Number(e.target.value))}
-              min={10}
-              max={60}
+              min={5}
+              max={120}
               className="flex h-10 w-32 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
+
+          <div className="space-y-2">
+            <label className="text-sm font-medium">Proctoring</label>
+            <select
+              value={proctoringMode}
+              onChange={(e) => setProctoringMode(e.target.value as "strict" | "standard" | "off")}
+              className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="standard">Standard: camera required; tab switches and fullscreen exits logged</option>
+              <option value="strict">Strict: camera and entire-screen share required</option>
+              <option value="off">Off: no camera or screen requirement</option>
+            </select>
+            <p className="text-xs text-muted-foreground">
+              Browsers can detect but not block tab or app switching. Losing a required device pauses the interview.
+              You can grant individual candidates an accommodation.
+            </p>
+          </div>
+
+          {weights && (
+            <p className="text-xs text-muted-foreground">
+              Competency weights from template: {weights.map((w) => `${w.competency.replace(/_/g, " ")} ${Math.round(w.weight * 100)}%`).join(" · ")}
+            </p>
+          )}
 
           <button
             type="submit"
             disabled={loading}
             className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-6 text-sm font-medium transition-colors disabled:opacity-50"
           >
-            {loading ? "Creating..." : "Create Interview"}
+            {loading ? "Creating..." : "Create and review blueprint"}
           </button>
         </form>
       </div>

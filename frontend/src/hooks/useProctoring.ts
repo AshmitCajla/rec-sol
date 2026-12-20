@@ -1,322 +1,183 @@
 "use client";
 
+/*
+ * Browser proctoring — only what browsers actually support.
+ * Detected (not prevented): tab switches, window focus loss, fullscreen exit, devtools shortcuts.
+ * Prevented in-page only: copy/paste/context menu inside this page.
+ * Cannot be done from JavaScript: blocking Alt+Tab/Cmd+Tab, locking the OS, guaranteeing that a
+ * full monitor is shared (Firefox/Safari do not report the shared surface), detecting second devices.
+ * Losing a REQUIRED signal pauses the interview server-side until it is restored.
+ */
 import { useState, useRef, useCallback, useEffect } from "react";
+import { api } from "@/lib/api";
 
-export type ViolationType =
-  | "tab_hidden"
-  | "window_blur"
-  | "camera_off"
-  | "screen_share_stopped"
-  | "copy_attempt"
-  | "paste_attempt"
-  | "right_click"
-  | "dev_tools"
-  | "fullscreen_exit"
-  | "multiple_screens";
+export type ProctoringMode = "strict" | "standard" | "off";
 
-interface Violation {
-  type: ViolationType;
-  timestamp: string;
-  details?: string;
+interface Options {
+  candidateId: string;
+  token: string | null;
+  mode: ProctoringMode;
+  accommodated: boolean;
+  onSignals?: (signals: { camera: boolean; screen: boolean; fullscreen: boolean }) => void;
 }
 
-interface ProctoringState {
-  cameraReady: boolean;
-  screenShareReady: boolean;
-  fullscreenActive: boolean;
-  cameraStream: MediaStream | null;
-  screenStream: MediaStream | null;
-  violations: Violation[];
-  violationCount: number;
-  setupComplete: boolean;
-  setupError: string | null;
-  warningMessage: string | null;
-}
+const CLIENT_DEDUPE_MS = 3000;
 
-export function useProctoring(candidateId: string, apiUrl: string) {
-  const [state, setState] = useState<ProctoringState>({
-    cameraReady: false,
-    screenShareReady: false,
-    fullscreenActive: false,
-    cameraStream: null,
-    screenStream: null,
-    violations: [],
-    violationCount: 0,
-    setupComplete: false,
-    setupError: null,
-    warningMessage: null,
-  });
+export function useProctoring({ candidateId, token, mode, accommodated, onSignals }: Options) {
+  const needsCamera = !accommodated && mode !== "off";
+  const needsScreen = !accommodated && mode === "strict";
 
-  const cameraStreamRef = useRef<MediaStream | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const violationCountRef = useRef(0);
-  const activeRef = useRef(false);
-  const blurDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastViolationRef = useRef<string>("");
+  const [camera, setCamera] = useState<MediaStream | null>(null);
+  const [screen, setScreen] = useState<MediaStream | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [screenUnverified, setScreenUnverified] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [eventCount, setEventCount] = useState(0);
+  const [lastEvent, setLastEvent] = useState<string | null>(null);
 
-  const logViolation = useCallback(
-    (type: ViolationType, details?: string) => {
-      const key = `${type}-${Math.floor(Date.now() / 2000)}`;
-      if (lastViolationRef.current === key) return;
-      lastViolationRef.current = key;
+  const lastSent = useRef<Record<string, number>>({});
+  const streams = useRef<{ camera: MediaStream | null; screen: MediaStream | null }>({ camera: null, screen: null });
 
-      const violation: Violation = {
-        type,
-        timestamp: new Date().toISOString(),
-        details,
+  const record = useCallback((type: string, details: string) => {
+    const now = Date.now();
+    if (now - (lastSent.current[type] || 0) < CLIENT_DEDUPE_MS) return;
+    lastSent.current[type] = now;
+    setEventCount((n) => n + 1);
+    setLastEvent(details);
+    setTimeout(() => setLastEvent((cur) => (cur === details ? null : cur)), 5000);
+    if (candidateId && token) api.logViolation(candidateId, token, type, details).catch(() => {});
+  }, [candidateId, token]);
+
+  const ready = (!needsCamera || !!camera) && (!needsScreen || !!screen);
+
+  useEffect(() => {
+    onSignals?.({ camera: !!camera, screen: !!screen, fullscreen });
+  }, [camera, screen, fullscreen, onSignals]);
+
+  const enableCamera = useCallback(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240, facingMode: "user" } });
+    stream.getVideoTracks().forEach((t) => {
+      t.onended = () => {
+        record("camera_off", "Camera stopped");
+        streams.current.camera = null;
+        setCamera(null);
       };
-      violationCountRef.current += 1;
-      setState((prev) => ({
-        ...prev,
-        violations: [...prev.violations, violation],
-        violationCount: violationCountRef.current,
-        warningMessage: details || type.replace(/_/g, " "),
-      }));
+    });
+    streams.current.camera = stream;
+    setCamera(stream);
+  }, [record]);
 
-      if (candidateId) {
-        fetch(`${apiUrl}/api/candidates/${candidateId}/violations`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(violation),
-        }).catch(() => {});
-      }
+  const enableScreen = useCallback(async () => {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: "monitor" } as MediaTrackConstraints });
+    const track = stream.getVideoTracks()[0];
+    const surface = (track.getSettings() as MediaTrackSettings & { displaySurface?: string }).displaySurface;
+    if (surface && surface !== "monitor") {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new Error("Please share your entire screen, not a window or tab.");
+    }
+    if (!surface) {
+      setScreenUnverified(true);
+      record("screen_surface_unverified", "Browser did not report which surface was shared");
+    }
+    track.onended = () => {
+      record("screen_share_stopped", "Screen sharing stopped");
+      streams.current.screen = null;
+      setScreen(null);
+    };
+    streams.current.screen = stream;
+    setScreen(stream);
+  }, [record]);
 
-      setTimeout(() => {
-        setState((prev) => ({ ...prev, warningMessage: null }));
-      }, 5000);
-    },
-    [candidateId, apiUrl]
-  );
-
-  const enterFullscreen = useCallback(async () => {
+  // Must run directly from a click: fullscreen needs the user-gesture context, which the
+  // camera/screen permission prompts would otherwise consume.
+  const setup = useCallback(async () => {
+    setSetupError(null);
     try {
       await document.documentElement.requestFullscreen();
-      setState((prev) => ({ ...prev, fullscreenActive: true }));
     } catch {
-      setState((prev) => ({ ...prev, fullscreenActive: false }));
+      /* optional; exits are logged, never required */
     }
-  }, []);
-
-  const startCamera = useCallback(async (): Promise<MediaStream> => {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: "user" },
-      audio: false,
-    });
-    cameraStreamRef.current = stream;
-    setState((prev) => ({ ...prev, cameraReady: true, cameraStream: stream }));
-
-    stream.getVideoTracks().forEach((track) => {
-      track.onended = () => {
-        if (activeRef.current) {
-          logViolation("camera_off", "Camera was turned off during interview");
-          setState((prev) => ({ ...prev, cameraReady: false, cameraStream: null }));
-        }
-      };
-      track.onmute = () => {
-        if (activeRef.current) {
-          logViolation("camera_off", "Camera was muted during interview");
-        }
-      };
-    });
-
-    return stream;
-  }, [logViolation]);
-
-  const startScreenShare = useCallback(async (): Promise<MediaStream> => {
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        displaySurface: "monitor",
-      } as MediaTrackConstraints,
-      audio: false,
-    });
-
-    const videoTrack = stream.getVideoTracks()[0];
-    const settings = videoTrack.getSettings() as MediaTrackSettings & { displaySurface?: string };
-    if (settings.displaySurface && settings.displaySurface !== "monitor") {
-      stream.getTracks().forEach((t) => t.stop());
-      throw new Error("ENTIRE_SCREEN_REQUIRED");
-    }
-
-    screenStreamRef.current = stream;
-    setState((prev) => ({ ...prev, screenShareReady: true, screenStream: stream }));
-
-    stream.getVideoTracks().forEach((track) => {
-      track.onended = () => {
-        if (activeRef.current) {
-          logViolation("screen_share_stopped", "Screen sharing was stopped");
-          setState((prev) => ({ ...prev, screenShareReady: false, screenStream: null }));
-        }
-      };
-    });
-
-    return stream;
-  }, [logViolation]);
-
-  const setup = useCallback(async () => {
     try {
-      setState((prev) => ({ ...prev, setupError: null }));
-      // Fullscreen MUST be called first — it requires user gesture context,
-      // which is lost after the async camera/screen permission dialogs.
-      try {
-        await document.documentElement.requestFullscreen();
-        setState((prev) => ({ ...prev, fullscreenActive: true }));
-      } catch {
-        // Some browsers block fullscreen; continue with camera/screen
-      }
-      await startCamera();
-      await startScreenShare();
-      activeRef.current = true;
-      setState((prev) => ({ ...prev, setupComplete: true }));
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message === "ENTIRE_SCREEN_REQUIRED"
-          ? "You must share your ENTIRE SCREEN (not a window or tab). Please try again."
-          : err instanceof Error
-            ? err.message
-            : "Failed to set up proctoring. Camera and screen sharing are required.";
-      setState((prev) => ({ ...prev, setupError: msg }));
-      throw err;
+      if (needsCamera && !streams.current.camera) await enableCamera();
+      if (needsScreen && !streams.current.screen) await enableScreen();
+    } catch (e) {
+      setSetupError(e instanceof Error && e.message ? e.message : "Permission was denied.");
     }
-  }, [startCamera, startScreenShare]);
+  }, [needsCamera, needsScreen, enableCamera, enableScreen]);
 
-  const cleanup = useCallback(() => {
-    activeRef.current = false;
-    cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
-    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-    cameraStreamRef.current = null;
-    screenStreamRef.current = null;
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+  const restore = useCallback(async () => {
+    try {
+      if (needsCamera && !streams.current.camera) await enableCamera();
+      if (needsScreen && !streams.current.screen) await enableScreen();
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen().catch(() => {});
+    } catch (e) {
+      setSetupError(e instanceof Error ? e.message : "Permission was denied.");
     }
-    setState((prev) => ({
-      ...prev,
-      cameraReady: false,
-      screenShareReady: false,
-      fullscreenActive: false,
-      cameraStream: null,
-      screenStream: null,
-    }));
+  }, [needsCamera, needsScreen, enableCamera, enableScreen]);
+
+  const stop = useCallback(() => {
+    streams.current.camera?.getTracks().forEach((t) => t.stop());
+    streams.current.screen?.getTracks().forEach((t) => t.stop());
+    streams.current = { camera: null, screen: null };
+    setCamera(null);
+    setScreen(null);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   }, []);
 
-  useEffect(() => {
-    if (!activeRef.current) return;
-
-    const handleVisibility = () => {
-      if (document.hidden) {
-        logViolation("tab_hidden", "Candidate switched to another tab");
-        const refocus = () => {
-          if (!document.hidden && activeRef.current) {
-            enterFullscreen();
-          }
-        };
-        document.addEventListener("visibilitychange", refocus, { once: true });
-      }
+  const monitor = useCallback(() => {
+    if (mode === "off") return () => {};
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+    const onVisibility = () => document.hidden && record("tab_hidden", "Switched away from the interview tab");
+    const onBlur = () => {
+      blurTimer = setTimeout(() => {
+        if (!document.hidden && !document.hasFocus()) record("window_blur", "Interview window lost focus");
+      }, 500);
     };
-
-    const handleBlur = () => {
-      if (blurDebounceRef.current) clearTimeout(blurDebounceRef.current);
-      blurDebounceRef.current = setTimeout(() => {
-        if (!document.hasFocus() && activeRef.current) {
-          logViolation("window_blur", "Interview window lost focus");
-        }
-      }, 300);
+    const onFocus = () => blurTimer && clearTimeout(blurTimer);
+    const onFullscreen = () => {
+      const active = !!document.fullscreenElement;
+      setFullscreen(active);
+      if (!active) record("fullscreen_exit", "Exited fullscreen");
     };
-
-    const handleFullscreenChange = () => {
-      const isFullscreen = !!document.fullscreenElement;
-      setState((prev) => ({ ...prev, fullscreenActive: isFullscreen }));
-      if (!isFullscreen && activeRef.current) {
-        logViolation("fullscreen_exit", "Exited fullscreen mode");
-        setTimeout(() => {
-          if (activeRef.current && !document.fullscreenElement) {
-            enterFullscreen();
-          }
-        }, 1000);
-      }
-    };
-
-    const handleCopy = (e: ClipboardEvent) => {
+    const block = (type: string, details: string) => (e: Event) => {
       e.preventDefault();
-      logViolation("copy_attempt", "Attempted to copy content");
+      record(type, details);
     };
-
-    const handlePaste = (e: ClipboardEvent) => {
-      e.preventDefault();
-      logViolation("paste_attempt", "Attempted to paste content");
-    };
-
-    const handleContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
-      logViolation("right_click", "Right-click attempted");
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-
-      if (
-        (e.key === "F12") ||
-        (e.ctrlKey && e.shiftKey && (e.key === "I" || e.key === "J" || e.key === "C")) ||
-        (e.metaKey && e.altKey && (e.key === "I" || e.key === "J" || e.key === "C"))
-      ) {
-        e.preventDefault();
-        logViolation("dev_tools", "Attempted to open developer tools");
-      }
-
-      if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "v" || e.key === "a")) {
-        e.preventDefault();
-        if (e.key === "c") logViolation("copy_attempt", "Ctrl+C blocked");
-        if (e.key === "v") logViolation("paste_attempt", "Ctrl+V blocked");
-      }
-
-      if (e.altKey && e.key === "Tab") {
-        e.preventDefault();
-        logViolation("tab_hidden", "Alt+Tab attempted");
+    const onCopy = block("copy_attempt", "Copy attempted");
+    const onPaste = block("paste_attempt", "Paste attempted");
+    const onContext = block("right_click", "Context menu attempted");
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key.toUpperCase();
+      if (k === "F12" || ((e.ctrlKey || e.metaKey) && (e.shiftKey || e.altKey) && ["I", "J", "C"].includes(k))) {
+        record("dev_tools", "Developer tools shortcut pressed");
       }
     };
-
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (activeRef.current) {
-        e.preventDefault();
-        logViolation("tab_hidden", "Attempted to leave the page");
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibility);
-    window.addEventListener("blur", handleBlur);
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
-    document.addEventListener("copy", handleCopy);
-    document.addEventListener("paste", handlePaste);
-    document.addEventListener("contextmenu", handleContextMenu);
-    document.addEventListener("keydown", handleKeyDown, true);
-    window.addEventListener("beforeunload", handleBeforeUnload);
-
+    setFullscreen(!!document.fullscreenElement);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("fullscreenchange", onFullscreen);
+    document.addEventListener("copy", onCopy);
+    document.addEventListener("paste", onPaste);
+    document.addEventListener("contextmenu", onContext);
+    document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibility);
-      window.removeEventListener("blur", handleBlur);
-      document.removeEventListener("fullscreenchange", handleFullscreenChange);
-      document.removeEventListener("copy", handleCopy);
-      document.removeEventListener("paste", handlePaste);
-      document.removeEventListener("contextmenu", handleContextMenu);
-      document.removeEventListener("keydown", handleKeyDown, true);
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-      if (blurDebounceRef.current) clearTimeout(blurDebounceRef.current);
+      if (blurTimer) clearTimeout(blurTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("fullscreenchange", onFullscreen);
+      document.removeEventListener("copy", onCopy);
+      document.removeEventListener("paste", onPaste);
+      document.removeEventListener("contextmenu", onContext);
+      document.removeEventListener("keydown", onKey);
     };
-  }, [logViolation, state.setupComplete, enterFullscreen]);
+  }, [mode, record]);
 
-  useEffect(() => {
-    return () => {
-      cleanup();
-    };
-  }, [cleanup]);
+  useEffect(() => () => stop(), [stop]);
 
   return {
-    ...state,
-    setup,
-    cleanup,
-    enterFullscreen,
-    logViolation,
+    needsCamera, needsScreen, camera, screen, fullscreen, screenUnverified, ready, setupError,
+    eventCount, lastEvent, setup, restore, stop, monitor,
   };
 }

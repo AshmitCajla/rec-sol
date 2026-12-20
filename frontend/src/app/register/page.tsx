@@ -24,7 +24,7 @@ export default function RegisterPage() {
       localStorage.setItem("refresh_token", data.refresh_token);
       router.push("/dashboard");
     } catch (err) {
-      setError("Registration failed. Email may already be in use.");
+      setError(err instanceof Error && err.message ? err.message : "Registration failed. Email may already be in use.");
     } finally {
       setLoading(false);
     }

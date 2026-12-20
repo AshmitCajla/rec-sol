@@ -22,7 +22,7 @@ export default function LoginPage() {
       localStorage.setItem("refresh_token", data.refresh_token);
       router.push("/dashboard");
     } catch (err) {
-      setError("Invalid email or password");
+      setError(err instanceof Error && err.message.startsWith("Too many") ? err.message : "Invalid email or password");
     } finally {
       setLoading(false);
     }

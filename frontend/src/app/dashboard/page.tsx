@@ -3,19 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api } from "@/lib/api";
-
-interface Interview {
-  id: string;
-  title: string;
-  role: string;
-  company: string;
-  status: string;
-  candidate_count: number;
-  completed_count: number;
-  created_at: string;
-  time_budget_minutes: number;
-}
+import { api, type Interview } from "@/lib/api";
 
 interface User {
   id: string;
@@ -137,7 +125,7 @@ export default function DashboardPage() {
               {interviews.map((interview) => (
                 <Link
                   key={interview.id}
-                  href={`/dashboard/review?interview=${interview.id}`}
+                  href={`/dashboard/interviews/${interview.id}`}
                   className="flex items-center justify-between p-4 hover:bg-muted/50 transition-colors"
                 >
                   <div className="flex-1">
@@ -152,6 +140,11 @@ export default function DashboardPage() {
                       >
                         {interview.status}
                       </span>
+                      {interview.blueprint_status !== "approved" && (
+                        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-500/10 text-amber-500">
+                          blueprint needs approval
+                        </span>
+                      )}
                     </div>
                     <p className="text-sm text-muted-foreground mt-0.5">
                       {interview.role} {interview.company ? `at ${interview.company}` : ""} &middot;{" "}
