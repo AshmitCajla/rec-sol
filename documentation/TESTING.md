@@ -9,7 +9,7 @@ export TEST_REDIS_URL=redis://localhost:6379/15
 venv/bin/pytest -q
 ```
 
-Result on 2026-12-20: **163 passed, 1 skipped**. Main suites:
+Result on 2026-12-20: **169 passed** (after the dependency upgrade to FastAPI 0.168 / Starlette 1.11, PyJWT and bcrypt 5). Main suites:
 
 | File | Covers |
 |---|---|

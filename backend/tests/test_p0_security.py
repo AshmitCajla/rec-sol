@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 import pytest
 import websockets
-from jose import jwt
+import jwt
 from sqlalchemy import text
 from app.config import get_settings
 from app.database import engine
@@ -33,7 +33,7 @@ async def test_expired_tampered_and_wrong_type_candidate_tokens_rejected(client)
     hr = await register(client)
     iv = await create_interview(client, hr)
     cid, token, _ = await invited_candidate(client, hr, iv["id"])
-    claims = jwt.get_unverified_claims(token)
+    claims = jwt.decode(token, options={"verify_signature": False})
     path = f"/api/candidates/{cid}/conversation"
 
     expired = _forge({**claims, "exp": datetime.now(timezone.utc) - timedelta(seconds=5)})
@@ -52,7 +52,7 @@ async def test_token_for_other_interview_rejected(client):
     iv1 = await create_interview(client, hr)
     iv2 = await create_interview(client, hr)
     cid, token, _ = await invited_candidate(client, hr, iv1["id"])
-    claims = jwt.get_unverified_claims(token)
+    claims = jwt.decode(token, options={"verify_signature": False})
     forged = _forge({**claims, "iv": iv2["id"]})  # signed correctly, wrong interview scope
     r = await client.get(f"/api/candidates/{cid}/conversation", headers={"Authorization": f"Bearer {forged}"})
     assert r.status_code == 401

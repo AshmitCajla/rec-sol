@@ -240,3 +240,31 @@ async def test_spoken_withdrawal_ends_interview(client, live_server, gnani):
         await s.send(type="utterance_end", turn_id=turn)
         term = await _until(s, {"interview_terminated"})
         assert term["reason"] == "candidate_requested_exit"
+
+
+async def test_tts_crash_still_tells_browser_to_speak_itself(client, live_server, gnani, monkeypatch):
+    """An unexpected speech failure must not leave the browser waiting for audio (stuck in 'speaking')."""
+    async def boom(text):
+        raise RuntimeError("provider returned something unexpected")
+    monkeypatch.setattr(tts_service, "synthesize", boom)
+    cid, tok = await _session(client)
+    async with Session(live_server, cid, tok) as s:
+        await s.send(type="start_interview")
+        msg = await _until(s, {"interviewer_message"})
+        assert msg["audio_mode"] == "rest"
+        while True:  # the helper skips audio frames, so read the socket directly
+            audio = json.loads(await asyncio.wait_for(s.ws.recv(), 10))
+            if audio["type"] == "interviewer_audio":
+                break
+        assert audio["speech_id"] == msg["speech_id"] and audio["audio"] is None
+
+
+async def test_tts_sse_unreadable_chunk_is_skipped(gnani, monkeypatch):
+    good = base64.b64encode(make_wav(0.1, 22050)).decode()
+    body = f"data: {json.dumps({'audio': '%%not-base64%%'})}\n\n" + f"data: {json.dumps({'audio': good})}\n\n"
+    body += f"data: {json.dumps({'audio': '', 'is_final': True})}\n\n"
+    monkeypatch.setattr(tts_service, "transport",
+                        httpx.MockTransport(lambda r: httpx.Response(200, text=body,
+                                                                     headers={"content-type": "text/event-stream"})))
+    tts_service.reset_client()
+    assert len([c async for c in tts_service.stream("Hello")]) == 1

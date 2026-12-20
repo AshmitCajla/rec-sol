@@ -1,26 +1,50 @@
+import asyncio
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from jose import jwt, JWTError
-from passlib.context import CryptContext
+import bcrypt
+import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.database import get_db
 from app.models import User, Candidate, Interview, AuditLog
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer()
+BCRYPT_ROUNDS = 12
+
+
+def _pw_bytes(password: str) -> bytes:
+    # bcrypt only reads the first 72 bytes. passlib (used before) truncated silently; bcrypt>=5 raises instead.
+    # Truncating here keeps every existing hash valid.
+    return password.encode("utf-8")[:72]
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(_pw_bytes(password), bcrypt.gensalt(BCRYPT_ROUNDS)).decode()
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+    try:
+        return bcrypt.checkpw(_pw_bytes(plain), hashed.encode())
+    except (ValueError, TypeError):
+        return False
+
+
+# Checked when the email is unknown, so a failed login takes as long whether or not the account exists.
+_DUMMY_HASH = hash_password("timing-equaliser-not-a-real-password")
+
+
+async def check_password(plain: str, hashed: str | None) -> bool:
+    """bcrypt takes ~200 ms of CPU: run it off the event loop so live interviews never stall during a login.
+    With no hash (unknown email) a dummy hash is checked, so the response time does not reveal the account exists."""
+    return await asyncio.to_thread(verify_password, plain, hashed or _DUMMY_HASH) and hashed is not None
+
+
+async def make_password_hash(password: str) -> str:
+    return await asyncio.to_thread(hash_password, password)
 
 
 def _encode(claims: dict, expires: timedelta) -> str:
@@ -68,7 +92,7 @@ def decode_token(token: str) -> dict:
     s = get_settings()
     try:
         return jwt.decode(token, s.jwt_secret_key, algorithms=[s.jwt_algorithm])
-    except JWTError:
+    except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
 

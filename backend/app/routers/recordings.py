@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from jose import jwt, JWTError
+import jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -89,11 +89,15 @@ async def upload_chunk(
     mime = (request.headers.get("content-type") or "").strip()
     if not _MIME.match(mime):
         raise HTTPException(415, "Recordings must be WebM or MP4")
-    data = await request.body()
+    # Read with a cap: a chunked upload has no Content-Length, so the body-size middleware cannot stop it.
+    buf = bytearray()
+    async for part in request.stream():
+        buf.extend(part)
+        if len(buf) > s.recording_max_chunk_bytes:
+            raise HTTPException(413, "Chunk too large")
+    data = bytes(buf)
     if not data:
         raise HTTPException(400, "Empty chunk")
-    if len(data) > s.recording_max_chunk_bytes:
-        raise HTTPException(413, "Chunk too large")
     if seq == 0 and not _looks_like_media(mime, data):
         raise HTTPException(415, "The first chunk is not a WebM/MP4 stream")
     if not await hit(f"recording:{candidate.id}", 240, 60):
@@ -179,11 +183,11 @@ async def stream_media(token: str, request: Request):
     try:
         claims = jwt.decode(token, s.jwt_secret_key + ":media", algorithms=[s.jwt_algorithm])
         if claims.get("type") != _MEDIA_TOKEN_TYPE:
-            raise JWTError("wrong type")
+            raise jwt.InvalidTokenError("wrong type")
         seg_id = uuid.UUID(claims["sub"])
         org_id = uuid.UUID(claims["org"])
         user_id = uuid.UUID(claims["uid"])
-    except (JWTError, KeyError, ValueError):
+    except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(403, "This playback link is invalid or has expired")
     async with async_session() as db:
         user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()

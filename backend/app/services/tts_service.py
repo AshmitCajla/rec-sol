@@ -13,6 +13,7 @@ events carry {"audio": base64 WAV, "chunk_index"} and end with {"is_final": true
 official client (gnani-vachana on PyPI, read 2026-12-20). Tested against a local fake only, NOT the live service.
 """
 import base64
+import binascii
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -86,7 +87,11 @@ class TTSService:
                             return
                         audio = payload.get("audio") or ""
                         if audio:
-                            pcm = _strip_wav(base64.b64decode(audio))
+                            try:
+                                pcm = _strip_wav(base64.b64decode(audio))
+                            except (binascii.Error, ValueError):
+                                logger.warning("Gnani TTS SSE sent unreadable audio; skipping the chunk")
+                                continue
                             if pcm:
                                 got_any = True
                                 yield pcm

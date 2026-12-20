@@ -78,6 +78,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   const reconnectsRef = useRef(0);
   const finishedRef = useRef(false);
   const signalsRef = useRef<Record<string, boolean>>({});
+  const sttAvailableRef = useRef(false); // read by the microphone callbacks, which outlive renders
   const connectRef = useRef<() => void>(() => {});
   const phaseRef = useRef<Phase>("waiting");
   const pendingTextRef = useRef<{ turn_id: string; text: string } | null>(null);
@@ -218,6 +219,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
         setConnection("connected");
         reconnectsRef.current = 0;
         setVoice(data.voice as typeof voice);
+        sttAvailableRef.current = Boolean((data.voice as typeof voice | undefined)?.stt);
         setRequiredSignals(data.required_signals as string[]);
         setServerOffset(Number(data.server_time) - Date.now());
         setConsentGiven(Boolean(data.consent_given));
@@ -296,6 +298,11 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
       case "transcription":
         setLive("");
         addMessage({ role: "candidate", content: data.text as string });
+        // Keep the spoken answer as text until the interviewer replies: if the server is busy, the retry below
+        // resends it (turns are idempotent by turn_id) instead of losing what the candidate said.
+        if (data.turn_id && !pendingTextRef.current) {
+          pendingTextRef.current = { turn_id: data.turn_id as string, text: data.text as string };
+        }
         break;
       case "status":
         if (data.phase === "transcribing") setPhaseBoth("transcribing");
@@ -447,7 +454,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     micRef.current = stream;
     const vad = new MicVad({
       onStart(preRoll) {
-        if (!voice.stt) return;
+        if (!sttAvailableRef.current) return;
         // Barge-in: the candidate is talking over the interviewer, so the interviewer stops.
         if (speechIdRef.current) {
           stopSpeaking();
@@ -485,7 +492,7 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     vadRef.current = vad;
     setMicOn(true);
     return true;
-  }, [voice.stt, sendRaw, flushFrames, stopSpeaking, finishSpeech, setPhaseBoth]);
+  }, [sendRaw, flushFrames, stopSpeaking, finishSpeech, setPhaseBoth]);
 
   const stopMic = useCallback(async () => {
     const vad = vadRef.current;

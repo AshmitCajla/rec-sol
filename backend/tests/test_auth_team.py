@@ -24,6 +24,8 @@ async def test_refresh_cookie_is_httponly_and_needs_csrf_header(client):
     assert (await client.post("/api/auth/refresh")).status_code == 403
     r2 = await client.post("/api/auth/refresh", headers=XRW)
     assert r2.status_code == 200 and r2.json()["access_token"]
+    # A page script can trigger a cookie refresh, but must not be able to read a long-lived refresh token.
+    assert r2.json().get("refresh_token") is None
     me = await client.get("/api/auth/me", headers={"Authorization": f"Bearer {r2.json()['access_token']}"})
     assert me.status_code == 200
 
@@ -115,3 +117,34 @@ async def test_dashboard_metrics_and_candidate_search(client):
     # Tenant isolation: the other org's candidate never appears.
     assert (await client.get("/api/candidates", params={"q": "Hidden"}, headers=hr)).json()["total"] == 0
     assert (await client.get("/api/candidates", headers={"Authorization": "Bearer nope"})).status_code == 401
+
+
+async def test_login_unknown_email_and_wrong_password_look_the_same(client):
+    _, email = await _register_raw(client)
+    wrong = await client.post("/api/auth/login", json={"email": email, "password": "not-the-password"})
+    unknown = await client.post("/api/auth/login", json={"email": f"nobody-{uuid.uuid4().hex[:6]}@example.com",
+                                                         "password": "not-the-password"})
+    assert wrong.status_code == unknown.status_code == 401
+    assert wrong.json() == unknown.json()
+    ok = await client.post("/api/auth/login", json={"email": email.upper(), "password": "password123"})
+    assert ok.status_code == 200 and ok.json()["access_token"]
+
+
+async def test_register_rejects_oversized_or_malformed_input(client):
+    base = {"name": "HR", "password": "password123", "organization_name": "Acme"}
+    assert (await client.post("/api/auth/register", json={**base, "email": "not-an-email"})).status_code == 422
+    assert (await client.post("/api/auth/register", json={**base, "email": f"a{uuid.uuid4().hex[:6]}@example.com",
+                                                         "password": "x" * 500})).status_code == 422
+    assert (await client.post("/api/auth/register", json={**base, "email": f"b{uuid.uuid4().hex[:6]}@example.com",
+                                                         "name": "n" * 1000})).status_code == 422
+
+
+def test_existing_passlib_hashes_still_verify():
+    from app.auth import verify_password, hash_password
+    # Produced by passlib 1.7.4 + bcrypt 4.0.1 (the previous stack) for "password123".
+    legacy = "$2b$12$jQ4CZ619.qvWucD..ltU5ecy5/ZdQGDBbEo1cTky/mLfuEpbGUZpK"
+    assert verify_password("password123", hash_password("password123"))
+    assert not verify_password("wrong", hash_password("password123"))
+    assert verify_password("x" * 100, hash_password("x" * 72))  # bcrypt reads 72 bytes, as passlib did
+    assert verify_password("password123", legacy) and not verify_password("password124", legacy)
+    assert not verify_password("password123", "not-a-bcrypt-hash")  # a corrupt hash fails closed, never raises

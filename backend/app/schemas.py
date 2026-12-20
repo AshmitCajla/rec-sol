@@ -21,10 +21,10 @@ class OrgOut(BaseModel):
 
 
 class UserCreate(BaseModel):
-    email: str
-    name: str
-    password: str
-    organization_name: str = "Default"
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    name: str = Field(min_length=1, max_length=255)
+    password: str = Field(max_length=200)
+    organization_name: str = Field(default="Default", min_length=1, max_length=255)
     role: UserRole = UserRole.RECRUITER
 
 
@@ -40,13 +40,13 @@ class UserOut(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
 
 
 class TokenResponse(BaseModel):
     access_token: str
-    refresh_token: str
+    refresh_token: str | None = None  # omitted when the browser refreshes through the httpOnly cookie
     token_type: str = "bearer"
 
 

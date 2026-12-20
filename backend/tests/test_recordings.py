@@ -100,7 +100,7 @@ async def test_recording_access_is_tenant_scoped_and_urls_are_signed(client, sto
     assert (await client.get(url[:-3] + "abc")).status_code == 403
     assert (await client.get("/api/media/not-a-token")).status_code == 403
     # Expired links stop working.
-    from jose import jwt
+    import jwt
     s = get_settings()
     stale = jwt.encode({"type": "media", "sub": rec["id"], "org": "x", "uid": "y",
                         "exp": datetime.now(timezone.utc) - timedelta(seconds=1)}, s.jwt_secret_key + ":media")
@@ -122,6 +122,12 @@ async def test_upload_rules(client, storage):
     assert (await client.post(f"/api/candidates/{cid}/recordings/desktop/1/0", content=b"x", headers=ch)).status_code == 400
     big = b"x" * (get_settings().recording_max_chunk_bytes + 1)
     assert (await client.post(url, content=big, headers=ch)).status_code == 413
+
+    async def chunked():  # no Content-Length: the per-chunk cap must still hold
+        yield HEAD
+        for _ in range(get_settings().recording_max_chunk_bytes // 65536 + 2):
+            yield b"x" * 65536
+    assert (await client.post(url, content=chunked(), headers=ch)).status_code == 413
     assert (await client.post(url, content=HEAD + b"x", headers=ch)).status_code == 200
 
 

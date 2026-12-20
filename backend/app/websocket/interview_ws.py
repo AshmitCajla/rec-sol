@@ -155,6 +155,7 @@ async def _speak(sess: Session, result: TurnResult, turn_id: str | None = None, 
 
     async def voice():
         tts_ms = None
+        index = 0
         try:
             if mode == "rest":
                 started = time.monotonic()
@@ -163,13 +164,24 @@ async def _speak(sess: Session, result: TurnResult, turn_id: str | None = None, 
                 await sess.send({"type": "interviewer_audio", "speech_id": speech_id,
                                  "audio": base64.b64encode(audio).decode() if audio else None})
             elif mode == "stream":
-                started, index = time.monotonic(), 0
+                started = time.monotonic()
                 async for pcm in tts_service.stream(result.text):
                     await sess.send({"type": "interviewer_audio_chunk", "speech_id": speech_id, "index": index,
                                      "sample_rate": tts_service.settings.gnani_tts_sample_rate,
                                      "pcm": base64.b64encode(pcm).decode()})
                     index += 1
                 tts_ms = _ms(started) if index else None
+                await sess.send({"type": "interviewer_audio_end", "speech_id": speech_id, "chunks": index})
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            # Never leave the browser waiting for audio that will not come (it would stay in "speaking" and the
+            # microphone would treat the candidate as talking over the interviewer). With nothing played yet the
+            # browser reads the text itself; after a partial stream it finishes what it has.
+            logger.exception("Interviewer speech failed for %s", sess.cid)
+            if mode == "rest":
+                await sess.send({"type": "interviewer_audio", "speech_id": speech_id, "audio": None})
+            else:
                 await sess.send({"type": "interviewer_audio_end", "speech_id": speech_id, "chunks": index})
         finally:
             if after is not None:

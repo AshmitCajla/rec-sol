@@ -1,7 +1,15 @@
-venv/
+# Keep secrets, local state and caches out of the image.
 .env
+.env.*
+!.env.example
+venv/
+.venv/
 var/
 __pycache__/
 *.pyc
-tests/
 .pytest_cache/
+tests/
+loadtest/.candidates.json
+benchmark/data/*.jsonl
+benchmark/drafts/
+benchmark/results/

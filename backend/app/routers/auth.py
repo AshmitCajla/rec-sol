@@ -1,7 +1,8 @@
 """Recruiter authentication.
 
 Access tokens are short-lived bearer tokens the frontend keeps in memory only. Refresh tokens live in an httpOnly,
-path-scoped cookie (also returned in the body for non-browser API clients). Using the cookie requires the
+path-scoped cookie (also returned in the body of login and of body-mode refresh, for non-browser API clients;
+never in the body of a cookie refresh, so page scripts cannot read it). Using the cookie requires the
 X-Requested-With header, which forces a CORS preflight so other sites cannot trigger a refresh. Every token carries
 the user's token_version: logout-everywhere, deactivation and role changes revoke all of them at once.
 """
@@ -17,7 +18,7 @@ from app.schemas import UserCreate, UserOut, LoginRequest, TokenResponse
 from app.ratelimit import rate_limit, hit, count
 from app.config import get_settings
 from app.auth import (
-    hash_password, verify_password, create_access_token, create_refresh_token, decode_token, get_current_user,
+    make_password_hash, check_password, create_access_token, create_refresh_token, decode_token, get_current_user,
     hash_token, set_refresh_cookie, clear_refresh_cookie, REFRESH_COOKIE,
 )
 
@@ -47,7 +48,7 @@ async def register(body: UserCreate, response: Response, db: AsyncSession = Depe
     db.add(org)
     await db.flush()
 
-    user = User(email=body.email, name=body.name, password_hash=hash_password(body.password), org_id=org.id,
+    user = User(email=body.email, name=body.name, password_hash=await make_password_hash(body.password), org_id=org.id,
                 role=UserRole.ADMIN, token_version=0)
     db.add(user)
     await db.flush()
@@ -65,7 +66,7 @@ async def login(body: LoginRequest, response: Response, db: AsyncSession = Depen
                             headers={"Retry-After": str(window)})
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
-    if not user or not verify_password(body.password, user.password_hash):
+    if not await check_password(body.password, user.password_hash if user else None):
         await hit(fail_key, 1 << 30, window)
         raise HTTPException(401, "Invalid credentials")
     if not user.is_active:
@@ -83,7 +84,8 @@ class RefreshBody(BaseModel):
 async def refresh(request: Request, response: Response, body: RefreshBody | None = None,
                   db: AsyncSession = Depends(get_db)):
     token = body.refresh_token if body and body.refresh_token else None
-    if token is None:
+    from_cookie = token is None
+    if from_cookie:
         token = request.cookies.get(REFRESH_COOKIE)
         if token is None:
             raise HTTPException(401, "Not signed in")
@@ -103,7 +105,11 @@ async def refresh(request: Request, response: Response, body: RefreshBody | None
     if payload.get("tv", 0) != (user.token_version or 0):
         clear_refresh_cookie(response)
         raise HTTPException(401, "Session expired")
-    return _issue(response, user)
+    issued = _issue(response, user)
+    if from_cookie:
+        # A script on the page can trigger a cookie refresh but must never be able to read the refresh token.
+        issued.refresh_token = None
+    return issued
 
 
 @router.post("/logout")
@@ -156,7 +162,7 @@ async def accept_team_invite(token: str, body: AcceptInvite, response: Response,
     inv = await _invitation(db, token)
     if (await db.execute(select(User).where(User.email == inv.email))).scalar_one_or_none():
         raise HTTPException(409, "An account with this email already exists")
-    user = User(email=inv.email, name=body.name.strip(), password_hash=hash_password(body.password), org_id=inv.org_id,
+    user = User(email=inv.email, name=body.name.strip(), password_hash=await make_password_hash(body.password), org_id=inv.org_id,
                 role=inv.role, token_version=0)
     db.add(user)
     inv.accepted_at = datetime.now(timezone.utc)
