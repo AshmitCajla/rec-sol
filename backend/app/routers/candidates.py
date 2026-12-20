@@ -289,6 +289,31 @@ async def regenerate_invite(candidate_id: uuid.UUID, request: Request,
     return {"invite_link": result["invite_link"], "expires_at": result["expires_at"]}
 
 
+INTEGRITY_STATES = {"active", "paused", "reconnecting", "completed", "failed"}
+
+
+@router.get("/candidates/{candidate_id}/timeline")
+async def integrity_timeline(candidate_id: uuid.UUID, user: User = Depends(get_current_user),
+                             db: AsyncSession = Depends(get_db)):
+    """Proctoring events and interview state changes (start, pauses, disconnects, end) in time order.
+
+    Browser signals can have innocent causes; this is context for a human, never a score input.
+    """
+    await get_org_candidate(candidate_id, user, db)
+    events = [{"at": v.timestamp.isoformat() if v.timestamp else None, "kind": "proctoring", "type": v.type,
+               "details": v.details}
+              for v in (await db.execute(select(ProctoringViolation)
+                                         .where(ProctoringViolation.candidate_id == candidate_id))).scalars()]
+    conv = (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate_id))).scalar_one_or_none()
+    log = list(conv.state_log or []) if conv else []
+    for entry in log:
+        if entry.get("to") in INTEGRITY_STATES and entry.get("from") != entry.get("to"):
+            events.append({"at": entry.get("at"), "kind": "state", "type": entry["to"],
+                           "details": entry.get("reason")})
+    events.sort(key=lambda e: e["at"] or "")
+    return {"events": events, "state_log_truncated": len(log) >= 50}
+
+
 @router.get("/candidates/{candidate_id}/violations")
 async def get_violations(candidate_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     await get_org_candidate(candidate_id, user, db)

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.models import (
     Candidate, Conversation, Message, Evaluation, EvaluationEvidence, RecruiterReview, ProctoringViolation,
+    AssessmentOverride,
     ResumeUpload, EmailMessage,
 )
 
@@ -40,7 +41,7 @@ async def _scrub_transcripts(db: AsyncSession, candidate_ids: list) -> tuple[int
     eval_ids = select(Evaluation.id).where(Evaluation.candidate_id.in_(candidate_ids))
     evidence = (await db.execute(
         update(EvaluationEvidence).where(EvaluationEvidence.evaluation_id.in_(eval_ids))
-        .values(evidence_quotes=[], explanation=None)
+        .values(evidence_quotes=[], evidence_sources=[], explanation=None)
     )).rowcount or 0
     await db.execute(update(Evaluation).where(Evaluation.candidate_id.in_(candidate_ids)).values(summary=None))
     return messages, evidence
@@ -56,6 +57,8 @@ async def erase_candidate(db: AsyncSession, candidate: Candidate) -> dict:
     reviews = (await db.execute(
         update(RecruiterReview).where(RecruiterReview.evaluation_id.in_(eval_ids)).values(feedback=ERASED_TEXT)
     )).rowcount or 0
+    await db.execute(update(AssessmentOverride).where(AssessmentOverride.evaluation_id.in_(eval_ids))
+                     .values(reason=ERASED_TEXT))
     await db.execute(update(ResumeUpload).where(ResumeUpload.candidate_id == candidate.id)
                      .values(file_bytes=None, filename="[erased]"))
     await db.execute(update(EmailMessage).where(EmailMessage.candidate_id == candidate.id)

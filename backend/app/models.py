@@ -293,6 +293,10 @@ class Evaluation(Base):
     # Fraction of total competency weight that has verified evidence (0..1).
     coverage = Column(Float)
     summary = Column(Text)
+    # The approved blueprint version the candidate was measured against (comparison must match on this).
+    blueprint_version_id = Column(UUID(as_uuid=True), ForeignKey("blueprint_versions.id", name="fk_evaluations_blueprint_version"))
+    # e.g. ["candidate_text_contained_instructions"]: shown to the recruiter, never used to score.
+    flags = Column(JSONB, nullable=False, default=list, server_default="[]")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     candidate = relationship("Candidate", back_populates="evaluations")
@@ -314,6 +318,10 @@ class EvaluationEvidence(Base):
     status = Column(String(20), nullable=False, default="assessed", server_default="assessed")
     attempts = Column(Integer)  # candidate answers for this competency, regardless of quality
     evidence_quotes = Column(JSONB, default=list)
+    # Where each verified quote came from: [{quote, message_id, sequence_number, question}]
+    evidence_sources = Column(JSONB, nullable=False, default=list, server_default="[]")
+    # The approved rubric text this competency was judged against (from the pinned blueprint version).
+    rubric_criteria = Column(JSONB, nullable=False, default=list, server_default="[]")
     expected_elements = Column(JSONB, default=list)
     missing_concepts = Column(JSONB, default=list)
     explanation = Column(Text)
@@ -336,6 +344,23 @@ class RecruiterReview(Base):
 
     evaluation = relationship("Evaluation", back_populates="reviews")
     reviewer = relationship("User", back_populates="reviews")
+
+
+class AssessmentOverride(Base):
+    """A recruiter's change to one AI assessment. The AI row is never modified; overrides are layered on top."""
+    __tablename__ = "assessment_overrides"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("evaluations.id"), nullable=False, index=True)
+    reviewer_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    competency = Column(String(100))  # NULL = overall recommendation override
+    ai_score = Column(Integer)
+    ai_status = Column(String(20))
+    override_score = Column(Integer)
+    ai_recommendation = Column(String(30))
+    override_recommendation = Column(String(30))
+    reason = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class ProctoringViolation(Base):

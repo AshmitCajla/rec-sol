@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from pydantic import field_validator, BaseModel, EmailStr, Field
+from pydantic import field_validator, computed_field, BaseModel, EmailStr, Field
 from app.models import (
     UserRole, CandidateStatus, ConversationState, InterviewStatus,
     MessageRole, Recommendation, Confidence
@@ -234,13 +234,16 @@ class EvidenceOut(BaseModel):
     status: str = "assessed"
     attempts: int | None = None
     evidence_quotes: list
+    evidence_sources: list = []
+    rubric_criteria: list = []
     expected_elements: list
     missing_concepts: list
     explanation: str | None
     confidence: Confidence
     model_config = {"from_attributes": True}
 
-    @field_validator("evidence_quotes", "expected_elements", "missing_concepts", mode="before")
+    @field_validator("evidence_quotes", "evidence_sources", "rubric_criteria", "expected_elements", "missing_concepts",
+                     mode="before")
     @classmethod
     def _none_to_list(cls, v):
         return v if v is not None else []
@@ -259,7 +262,44 @@ class EvaluationOut(BaseModel):
     prompt_version: str | None = None
     coverage: float | None = None
     summary: str | None = None
+    blueprint_version_id: uuid.UUID | None = None
+    flags: list = []
     evidence: list[EvidenceOut] = []
+    created_at: datetime
+    # Filled by the API: recruiter overrides and the adjusted view. AI fields above are never changed.
+    overrides: list["OverrideOut"] = []
+    adjusted: dict | None = None
+    model_config = {"from_attributes": True}
+
+    @field_validator("flags", mode="before")
+    @classmethod
+    def _flags(cls, v):
+        return v or []
+
+    @computed_field
+    @property
+    def assessment_complete(self) -> bool:
+        """False when some weighted competencies have no score: the overall score is then partial."""
+        return self.coverage is not None and self.coverage >= 0.999
+
+
+class OverrideCreate(BaseModel):
+    competency: str | None = Field(default=None, max_length=100)
+    score: int | None = Field(default=None, ge=1, le=5)
+    recommendation: Recommendation | None = None
+    reason: str = Field(min_length=1, max_length=5000)
+
+
+class OverrideOut(BaseModel):
+    id: uuid.UUID
+    reviewer_id: uuid.UUID
+    competency: str | None
+    ai_score: int | None
+    ai_status: str | None
+    override_score: int | None
+    ai_recommendation: str | None
+    override_recommendation: str | None
+    reason: str
     created_at: datetime
     model_config = {"from_attributes": True}
 
