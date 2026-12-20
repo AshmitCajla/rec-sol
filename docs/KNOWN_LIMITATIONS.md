@@ -11,7 +11,8 @@ Kept current with each change. If something isn't listed here or in the test sui
 - **The speaker test** uses the browser's voice, not the Gnani voice.
 - **Latency figures** come from recorded turns only. None have been recorded against live Gnani.
 - **Camera and screen-share permissions on real browsers.** The browser pane used for testing has no camera, so the end-to-end run used an accommodation. Fullscreen, camera, `getDisplayMedia` and pause/resume on signal loss are covered at the server level by integration tests, but not on real Chrome, Firefox or Safari.
-- **Evaluation consistency against human-reviewed examples.** The deterministic safeguards are unit tested (quote verification, not-assessed handling, weighted scores). There is no labelled set of human-scored interviews yet, so agreement with human reviewers is **unmeasured**. Build a set of 30 to 50 human-scored transcripts before relying on recommendations.
+- **Evaluator accuracy is unmeasured (benchmark PENDING).** The benchmark framework exists and is tested (`docs/EVALUATION_BENCHMARK.md`), but there are no human-reviewed transcripts, so agreement with humans, repeatability on real interviews and bias are unknown. Collect 30 to 50 reviewed transcripts and run the benchmark before relying on recommendations.
+- **The candidate consent screen doesn't mention benchmark use.** Exporting real transcripts for validation needs a consent basis: update the consent text or use consented pilots.
 - **20k on separate machines.** See `LOAD_TEST.md`: one of three single-host runs lost 11% of idle sockets under CPU saturation.
 
 ## Security

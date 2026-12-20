@@ -324,3 +324,23 @@ Backfill: existing evaluations get their candidate's pinned version. Evaluator p
 - **Dev DB:**
   - Backed up to `~/recsol-backups/recsol-pre-phase5-202612201507.dump`, then upgraded. Counts before and after: 5 candidates, 23 messages, 2 evaluations, 1 review.
   - Cara Diaz (synthetic QA) was re-evaluated live with Groq (version 2) and given one QA override (communication 3 → 4, audited).
+
+## Phase 6 results: evaluation validation benchmark
+
+**Benchmark status: PENDING.** There are no human-reviewed transcripts, so no evaluator accuracy figures exist and none are claimed. No labelled data was created.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Dataset format: transcript, approved blueprint, per-reviewer scores, evidence, confidence, anonymised reviewer IDs, adjudicated reference with confidence, recorded disagreements, consent basis, bias slices | **IMPLEMENTED** and tested | `benchmark/schema.py`; `test_schema_rejects_bad_items` (identifiable reviewer, score on not_assessed, unknown competency, real interview without consent, incomplete reference) |
+| 2 | Validator with errors and warnings (evidence not in transcript, unrecorded disagreement, missing reference confidence, fewer than 2 reviewers) | **VERIFIED** | `test_loader_reports_errors_and_warnings`; CLI run on the empty dataset and on an exported draft |
+| 3 | Runner uses the production evaluator (`evaluate_transcript`, extracted from the DB-bound engine) with repeated runs; JSON and Markdown report with git commit, model and prompt version | **VERIFIED** | Pipeline tests; CLI run on the empty dataset printed PENDING with no metrics |
+| 4 | Metrics: human–AI agreement (QWK, exact, ±1, MAE), inter-reviewer agreement, quote verification and human-evidence overlap, not-assessed accuracy with false scores, repeatability with status flips, per-competency error, per-slice signed error with group-size guard | **VERIFIED** on code-built test fixtures | `test_qwk_matches_its_definition` (checked against the closed-form definition), `test_metrics_computed_through_the_production_evaluator`, `test_false_scores_and_bias_gap`, `test_repeatability_counts_status_flips` |
+| 5 | Claims gated by sample size: `pending` (0), `insufficient` (under 30), `measured` (30 or more); synthetic items never count | **VERIFIED** | `test_status_thresholds_block_premature_claims`, `test_synthetic_items_never_count`, `test_empty_dataset_reports_pending_and_no_metrics` |
+| 6 | Anonymised, unlabelled export of completed interviews (no AI scores, consent basis required) | **VERIFIED** | `test_anonymise`, `test_export_produces_unlabelled_anonymised_drafts`; exported the dev QA interview (no names or emails in the output, file deleted afterwards) |
+| 7 | 30–50 human-reviewed transcripts and measured results | **BLOCKED** | Needs consented interviews and at least 2 human reviewers each |
+
+**Checks:**
+- `pytest`: 98 passed.
+- The Phase 6 tests were run 8 times in a row, after fixing a nondeterministic name-replacement order found by repeated runs.
+- Benchmark data, drafts and results are git-ignored because they contain transcripts.
+- Protocol: `docs/EVALUATION_BENCHMARK.md`.
