@@ -18,6 +18,7 @@ from app.models import (
 )
 from app.services.email_service import invitation_email, queue_email, recent_email_exists
 from app.services.jobs import enqueue, ensure_capacity
+from app.services.proctoring import EVENT_TYPES, policy as proctoring_policy
 from app.services.pipeline import set_stage, STAGES
 from app.services.conversation_state import advance_pre_start
 from app.services.resume_pipeline import sniff, file_digest
@@ -29,10 +30,7 @@ from app.services.resume_service import ResumeError
 
 router = APIRouter(prefix="/api", tags=["candidates"])
 
-VIOLATION_TYPES = {
-    "tab_hidden", "window_blur", "camera_off", "screen_share_stopped", "copy_attempt", "paste_attempt",
-    "right_click", "dev_tools", "fullscreen_exit", "screen_surface_unverified",
-}
+VIOLATION_TYPES = EVENT_TYPES  # see app/services/proctoring.py
 VIOLATION_DEDUPE_SECONDS = 5
 MAX_BULK_FILES = 50
 
@@ -62,6 +60,7 @@ def _public_interview(interview: Interview) -> dict:
         "id": str(interview.id), "title": interview.title, "role": interview.role,
         "company": interview.company, "time_budget_minutes": interview.time_budget_minutes,
         "proctoring_mode": interview.proctoring_mode,
+        "proctoring_policy": proctoring_policy(interview.proctoring_mode),
     }
 
 
@@ -161,7 +160,8 @@ async def start_invite_session(invite_token: str, db: AsyncSession = Depends(get
     advance_pre_start(await _conversation(db, candidate.id), ConversationState.WAITING)
     return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
             "candidate_name": candidate.name, "proctoring_accommodation": candidate.proctoring_accommodation,
-            **_public_interview(interview)}
+            **_public_interview(interview),
+            "proctoring_policy": proctoring_policy(interview.proctoring_mode, candidate.proctoring_accommodation)}
 
 
 @router.post("/candidates/{candidate_id}/consent")
@@ -299,7 +299,8 @@ async def integrity_timeline(candidate_id: uuid.UUID, user: User = Depends(get_c
 
     Browser signals can have innocent causes; this is context for a human, never a score input.
     """
-    await get_org_candidate(candidate_id, user, db)
+    candidate = await get_org_candidate(candidate_id, user, db)
+    mode = (await db.execute(select(Interview.proctoring_mode).where(Interview.id == candidate.interview_id))).scalar()
     events = [{"at": v.timestamp.isoformat() if v.timestamp else None, "kind": "proctoring", "type": v.type,
                "details": v.details}
               for v in (await db.execute(select(ProctoringViolation)
@@ -311,7 +312,10 @@ async def integrity_timeline(candidate_id: uuid.UUID, user: User = Depends(get_c
             events.append({"at": entry.get("at"), "kind": "state", "type": entry["to"],
                            "details": entry.get("reason")})
     events.sort(key=lambda e: e["at"] or "")
-    return {"events": events, "state_log_truncated": len(log) >= 50}
+    paused = (conv.paused_seconds or 0) if conv else 0
+    return {"events": events, "state_log_truncated": len(log) >= 50,
+            "policy": proctoring_policy(mode or "standard", candidate.proctoring_accommodation),
+            "accommodation_notes_present": bool(candidate.accommodation_notes), "paused_seconds": paused}
 
 
 @router.get("/candidates/{candidate_id}/violations")

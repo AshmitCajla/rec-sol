@@ -18,6 +18,7 @@ from app.services.eval_queue import enqueue_evaluation
 from app.services.email_service import notify_completion
 from app.services.llm_service import ProviderBusy, LLMUnavailable, llm_timings
 from app.services.voice_metrics import record_turn
+from app.services.proctoring import required_signals
 from app.services.sessions import sessions, LockBusy
 from app.services.stt_service import stt_service, STTUnavailable, AudioRejected
 from app.services.tts_service import tts_service
@@ -29,12 +30,6 @@ AUTH_TIMEOUT = 10
 IDLE_TIMEOUT = 75  # clients ping every 20s
 MAX_AUDIO_B64 = 14 * 1024 * 1024  # ~10MB of audio
 MAX_TEXT_CHARS = 8000
-
-
-def required_signals(mode: str, accommodated: bool) -> set[str]:
-    if accommodated or mode == "off":
-        return set()
-    return {"camera", "screen"} if mode == "strict" else {"camera"}
 
 
 def _ms(since: float) -> int:

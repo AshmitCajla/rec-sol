@@ -233,6 +233,8 @@ class Conversation(Base):
     version = Column(Integer, default=1)
     last_sequence_number = Column(Integer, default=0)
     paused_at = Column(DateTime(timezone=True))
+    # Total seconds spent paused or reconnecting (excluded from the time budget, capped in ai_interviewer).
+    paused_seconds = Column(Integer, nullable=False, default=0, server_default="0")
     paused_reason = Column(String(100))
     current_question_index = Column(Integer, nullable=False, default=0, server_default="0")
     current_followups = Column(Integer, nullable=False, default=0, server_default="0")

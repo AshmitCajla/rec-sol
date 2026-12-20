@@ -58,6 +58,28 @@ class NotStarted(InterviewError):
     code = "not_started"
 
 
+# Paused or reconnecting time does not count against the interview budget, up to this total, so a lost
+# camera or dropped connection does not cost the candidate time, but pausing cannot buy unlimited thinking time.
+MAX_EXCLUDED_PAUSE_SECONDS = 600
+
+
+def end_pause(conv, now: datetime | None = None) -> None:
+    if conv.paused_at:
+        now = now or datetime.now(timezone.utc)
+        conv.paused_seconds = (conv.paused_seconds or 0) + max(0, int((now - conv.paused_at).total_seconds()))
+        conv.paused_at = None
+
+
+def active_elapsed(conv, candidate, now: datetime) -> float:
+    """Interview time used: wall time since start minus paused time (capped)."""
+    if not candidate.started_at:
+        return 0.0
+    paused = conv.paused_seconds or 0
+    if conv.paused_at:
+        paused += max(0.0, (now - max(conv.paused_at, candidate.started_at)).total_seconds())
+    return max(0.0, (now - candidate.started_at).total_seconds() - min(paused, MAX_EXCLUDED_PAUSE_SECONDS))
+
+
 class InterviewFailed(InterviewError):
     code = "failed"
 
@@ -209,6 +231,7 @@ class InterviewEngine:
         transition(conv, S.SPEAKING, "question 1")
         if conv.paused_reason:
             transition(conv, S.PAUSED, "a proctoring requirement is missing")
+            conv.paused_at = now  # the clock starts now; time before the start is not a pause
         self._add_message(db, conv, MessageRole.INTERVIEWER, text, uuid.uuid4(), "question", first["competency"], 0)
         await db.commit()
         return TurnResult(text, conv.state.value, "question", first["competency"], action="start")
@@ -247,6 +270,8 @@ class InterviewEngine:
                 if conv.state == S.RECONNECTING:
                     transition(conv, S.ACTIVE, "answer received after reconnect")
                     transition(conv, S.LISTENING)
+                    if not conv.paused_reason:
+                        end_pause(conv)
                 transition(conv, S.PROCESSING)
 
             ctx = await self._snapshot(db, conv, candidate, interview)
@@ -270,8 +295,7 @@ class InterviewEngine:
             action = plan["action"]
             self._add_message(db, conv, MessageRole.INTERVIEWER, plan["text"], reply_turn_id(turn_id),
                               plan["kind"], plan["competency"], plan["index"])
-            if candidate.started_at:
-                conv.time_elapsed_seconds = int((now - candidate.started_at).total_seconds())
+            conv.time_elapsed_seconds = int(active_elapsed(conv, candidate, now))
 
             if action == "closing":
                 transition(conv, S.COMPLETED, plan["reason"])
@@ -320,8 +344,8 @@ class InterviewEngine:
                 candidate.status = CandidateStatus.COMPLETED
                 candidate.completed_at = now
                 set_stage(candidate, "completed", strict=False)
-                if candidate.started_at:
-                    conv.time_elapsed_seconds = int((now - candidate.started_at).total_seconds())
+                end_pause(conv, now)
+                conv.time_elapsed_seconds = int(active_elapsed(conv, candidate, now))
                 await db.commit()
             return TurnResult(CLOSING_TEXT, "completed", "closing", completed=True)
 
@@ -333,12 +357,14 @@ class InterviewEngine:
             started = conv.state not in PRE_START
             if reason and conv.paused_reason != reason:
                 conv.paused_reason = reason
-                conv.paused_at = datetime.now(timezone.utc)
+                if started:
+                    conv.paused_at = conv.paused_at or datetime.now(timezone.utc)
                 if started and conv.state != S.RECONNECTING:
                     transition(conv, S.PAUSED, reason)
             elif not reason and conv.paused_reason:
                 conv.paused_reason = None
-                conv.paused_at = None
+                if conv.state != S.RECONNECTING:
+                    end_pause(conv)
                 if conv.state == S.PAUSED:
                     transition(conv, S.LISTENING, "requirements restored")
             await db.commit()
@@ -371,6 +397,7 @@ class InterviewEngine:
     def _to_speaking(conv, reason: str) -> None:
         if conv.state in (S.RECONNECTING, S.PAUSED):
             transition(conv, S.ACTIVE, "resumed")
+            end_pause(conv)
         transition(conv, S.SPEAKING, reason)
 
     # --- planning (no DB) ---
@@ -503,7 +530,7 @@ class InterviewEngine:
         bank = bp["question_bank"] or []
         idx = min(conv.current_question_index, max(len(bank) - 1, 0))
         budget = bp["time_budget_minutes"] * 60
-        elapsed = (datetime.now(timezone.utc) - candidate.started_at).total_seconds() if candidate.started_at else 0
+        elapsed = active_elapsed(conv, candidate, datetime.now(timezone.utc))
 
         # What "repeat" repeats: the last thing actually asked (not an earlier repeat, not the long intro).
         last_prompt = bank[idx]["question"] if bank else ""
