@@ -8,6 +8,7 @@ from app.database import get_db
 from app.models import Evaluation, RecruiterReview, Candidate, Interview, User, CandidateStatus
 from app.schemas import EvaluationOut, RecruiterReviewCreate, RecruiterReviewOut
 from app.services.eval_queue import enqueue_evaluation
+from app.services.pipeline import set_stage, DECISION_TO_STAGE
 
 router = APIRouter(prefix="/api", tags=["evaluations"])
 
@@ -96,6 +97,11 @@ async def add_recruiter_review(evaluation_id: uuid.UUID, body: RecruiterReviewCr
     )).scalar_one_or_none()
     if not evaluation:
         raise HTTPException(404, "Evaluation not found")
+    if body.decision:
+        candidate = (await db.execute(select(Candidate).where(Candidate.id == evaluation.candidate_id))).scalar_one()
+        if candidate.stage == "completed":
+            set_stage(candidate, "evaluated")
+        set_stage(candidate, DECISION_TO_STAGE[body.decision])
     review = RecruiterReview(evaluation_id=evaluation_id, reviewer_id=user.id, decision=body.decision,
                              override_recommendation=body.override_recommendation, feedback=body.feedback)
     db.add(review)

@@ -132,7 +132,13 @@ async def test_runtime_refuses_weak_secret_and_mock_llm_in_production():
         Settings(environment="production", jwt_secret_key="change-me-in-production", redis_url="redis://x").validate_runtime()
     with pytest.raises(RuntimeError):
         Settings(environment="production", jwt_secret_key="x" * 40, redis_url="redis://x", llm_provider="mock").validate_runtime()
-    Settings(environment="production", jwt_secret_key="x" * 40, redis_url="redis://x", llm_provider="live").validate_runtime()
+    ok = dict(environment="production", jwt_secret_key="x" * 40, redis_url="redis://x", llm_provider="live",
+              email_backend="smtp", smtp_host="smtp.example.test", app_base_url="https://app.example.test")
+    Settings(**ok).validate_runtime()
+    # Dev email backends never send, so production refuses them; links must point at the public site.
+    for bad in ({"email_backend": "file"}, {"smtp_host": ""}, {"app_base_url": "http://localhost:3000"}):
+        with pytest.raises(RuntimeError):
+            Settings(**{**ok, **bad}).validate_runtime()
 
 
 async def test_untrusted_block_cannot_be_escaped():

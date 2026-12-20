@@ -228,8 +228,17 @@ async def test_blueprint_rules(client):
     approved = await create_interview(client, hr)
     cid, token, _ = await invited_candidate(client, hr, approved["id"])
     await interview_engine.start(uuid.UUID(cid))
+    # Editing after a candidate started never changes the published version: it becomes a pending draft,
+    # the started candidate stays pinned to v1 and v1's content is unchanged.
     r = await client.patch(f"/api/interviews/{approved['id']}", json={"question_bank": bank}, headers=hr)
-    assert r.status_code == 409
+    assert r.status_code == 200
+    body = r.json()
+    assert body["blueprint_has_draft_changes"] is True and body["current_blueprint_version"] == 1
+    assert body["blueprint_status"] == "active"
+    v1 = (await client.get(f"/api/interviews/{approved['id']}/blueprint/versions/1", headers=hr)).json()
+    assert len(v1["question_bank"]) == len(approved["question_bank"])
+    cand = (await client.get(f"/api/candidates/{cid}", headers=hr)).json()
+    assert cand["blueprint_version_id"] == body["current_blueprint_version_id"]
 
 
 async def test_hr_can_correct_and_verify_parsed_profile(client):

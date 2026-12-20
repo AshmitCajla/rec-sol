@@ -1,5 +1,7 @@
 import logging
+from datetime import datetime, timezone
 from pydantic import BaseModel, Field
+from sqlalchemy import select, func
 from app.services.llm_service import llm_gateway
 
 logger = logging.getLogger(__name__)
@@ -60,8 +62,17 @@ def default_blueprint(role: str, criteria: list[str]) -> list[dict]:
     ]
 
 
-def validate_blueprint(question_bank: list[dict], weights: dict[str, float]) -> list[str]:
+MIN_REQUIRED_COVERAGE, MAX_REQUIRED_COVERAGE = 0.3, 1.0
+
+
+def validate_blueprint(question_bank: list[dict], weights: dict[str, float], required_coverage: float = 0.6,
+                       descriptions: dict | None = None) -> list[str]:
     errors: list[str] = []
+    if not MIN_REQUIRED_COVERAGE <= required_coverage <= MAX_REQUIRED_COVERAGE:
+        errors.append(f"Required coverage must be between {MIN_REQUIRED_COVERAGE:.0%} and {MAX_REQUIRED_COVERAGE:.0%}")
+    for comp in (descriptions or {}):
+        if comp not in weights:
+            errors.append(f"Description given for unknown competency '{comp}'")
     if not question_bank:
         errors.append("Blueprint has no questions")
     if len(question_bank) > MAX_QUESTIONS:
@@ -77,6 +88,10 @@ def validate_blueprint(question_bank: list[dict], weights: dict[str, float]) -> 
     for i, q in enumerate(question_bank):
         if not str(q.get("question", "")).strip():
             errors.append(f"Question {i + 1} has no text")
+        if not 1 <= int(q.get("difficulty", 3) or 0) <= 5:
+            errors.append(f"Question {i + 1} difficulty must be 1-5")
+        if float(q.get("weight", 1.0) or 0) <= 0:
+            errors.append(f"Question {i + 1} weight must be greater than 0")
         comp = q.get("competency")
         if comp not in weights:
             errors.append(f"Question {i + 1} maps to unknown competency '{comp}'")
@@ -101,26 +116,104 @@ class _GeneratedBlueprint(BaseModel):
     questions: list[_GeneratedQuestion]
 
 
-async def generate_blueprint(role: str, criteria: list[str], weights: dict[str, float]) -> list[dict]:
+DIFFICULTY_TARGET = {"easy": "mostly 1-2", "medium": "mostly 2-4", "hard": "mostly 3-5"}
+
+
+def job_context(interview) -> str:
+    """Recruiter-written job definition, used to draft questions. Recruiter text, not candidate data."""
+    parts = [f"Role: {interview.role}"]
+    if interview.seniority:
+        parts.append(f"Seniority: {interview.seniority}")
+    if interview.min_years_experience is not None:
+        parts.append(f"Experience: {interview.min_years_experience}+ years")
+    if interview.required_skills:
+        parts.append(f"Required skills: {', '.join(interview.required_skills)}")
+    if interview.optional_skills:
+        parts.append(f"Nice to have: {', '.join(interview.optional_skills)}")
+    if interview.criteria:
+        parts.append(f"Focus areas: {', '.join(interview.criteria)}")
+    if interview.description:
+        parts.append(f"Job description: {interview.description[:3000]}")
+    if interview.assessment_expectations:
+        parts.append(f"What a good candidate should show: {interview.assessment_expectations[:1500]}")
+    parts.append(f"Question difficulty: {DIFFICULTY_TARGET.get(interview.difficulty or 'medium')} on a 1-5 scale")
+    return "\n".join(parts)
+
+
+async def generate_blueprint(role: str, criteria: list[str], weights: dict[str, float],
+                             context: str | None = None) -> list[dict]:
     """LLM draft for HR to review. Falls back to the template if the output is invalid."""
     try:
         result, _ = await llm_gateway.call_structured(
             messages=[
                 {"role": "system", "content": "You design structured, fair technical screening interviews."},
                 {"role": "user", "content": (
-                    f"Role: {role}\nFocus areas: {', '.join(criteria) or 'general'}\n"
+                    f"{context or f'Role: {role}'}\n"
                     f"Competencies (use exactly these names): {', '.join(weights)}\n"
                     "Write 1-2 open questions per competency. Each question must be answerable verbally "
-                    "in 2-3 minutes and must not depend on a specific resume."
+                    "in 2-3 minutes and must not depend on a specific resume. For each, list the concepts a strong "
+                    "answer covers and a short rubric."
                 )},
             ],
             schema=_GeneratedBlueprint,
             temperature=0.4,
         )
-        bank = [{**q.model_dump(), "max_time_seconds": 180} for q in result.questions]
+        bank = [{**q.model_dump(), "max_time_seconds": 180, "weight": 1.0, "expected_answer": ""}
+                for q in result.questions]
         if not validate_blueprint(bank, weights):
             return bank
         logger.warning("Generated blueprint failed validation; using template")
     except Exception as e:
         logger.warning(f"Blueprint generation failed: {e}")
     return default_blueprint(role, criteria)
+
+
+def snapshot_of(interview) -> dict:
+    return {
+        "question_bank": list(interview.question_bank or []),
+        "competency_weights": dict(interview.competency_weights or {}),
+        "competency_descriptions": dict(interview.competency_descriptions or {}),
+        "required_coverage": float(interview.required_coverage if interview.required_coverage is not None else 0.6),
+        "time_budget_minutes": interview.time_budget_minutes or 30,
+    }
+
+
+async def publish_version(db, interview, user):
+    """Freeze the working copy as the next immutable version and make it current."""
+    from app.models import BlueprintVersion
+    latest = (await db.execute(
+        select(func.max(BlueprintVersion.version)).where(BlueprintVersion.interview_id == interview.id)
+    )).scalar() or 0
+    now = datetime.now(timezone.utc)
+    version = BlueprintVersion(
+        interview_id=interview.id, version=latest + 1,
+        rubric_version=f"{interview.id.hex[:8]}-v{latest + 1}", approved_by=user.id, approved_at=now,
+        **snapshot_of(interview),
+    )
+    db.add(version)
+    await db.flush()
+    interview.current_blueprint_version_id = version.id
+    interview.rubric_version = version.rubric_version
+    interview.blueprint_has_draft_changes = False
+    interview.blueprint_approved_at = now
+    interview.blueprint_approved_by = user.id
+    if interview.blueprint_status in ("draft", "completed", None):
+        interview.blueprint_status = "approved"
+    return version
+
+
+async def effective_blueprint(db, candidate, interview) -> dict:
+    """The assessment this candidate is measured against: their pinned version, else the current published one.
+
+    Falls back to the interview's working copy only for legacy rows with no version at all.
+    """
+    from app.models import BlueprintVersion
+    version_id = candidate.blueprint_version_id or interview.current_blueprint_version_id
+    if version_id:
+        v = (await db.execute(select(BlueprintVersion).where(BlueprintVersion.id == version_id))).scalar_one_or_none()
+        if v is not None:
+            return {"id": v.id, "version": v.version, "rubric_version": v.rubric_version,
+                    "question_bank": v.question_bank, "competency_weights": v.competency_weights,
+                    "competency_descriptions": v.competency_descriptions,
+                    "required_coverage": v.required_coverage, "time_budget_minutes": v.time_budget_minutes}
+    return {"id": None, "version": None, "rubric_version": interview.rubric_version, **snapshot_of(interview)}

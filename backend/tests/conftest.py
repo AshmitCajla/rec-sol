@@ -43,8 +43,9 @@ from app.main import app  # noqa: E402
 from app.database import engine  # noqa: E402
 from app.redis_client import get_redis  # noqa: E402
 
-TABLES = ["recruiter_reviews", "evaluation_evidence", "evaluations", "proctoring_violations", "messages",
-          "conversations", "candidates", "candidate_batches", "audit_logs", "interviews", "users", "organizations"]
+TABLES = ["email_messages", "resume_uploads", "recruiter_reviews", "evaluation_evidence", "evaluations", "proctoring_violations", "messages",
+          "conversations", "candidates", "candidate_batches", "audit_logs", "blueprint_versions", "interviews", "users",
+          "organizations"]
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope="session")

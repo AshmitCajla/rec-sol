@@ -15,7 +15,9 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import select, update
+from app.services.blueprint import effective_blueprint
+from app.services.pipeline import set_stage
 from app.database import async_session
 from app.models import (
     Conversation, Message, Candidate, Interview,
@@ -128,13 +130,23 @@ class InterviewEngine:
                 return TurnResult(f"Welcome back. {last_q.content}", conv.state.value, last_q.kind or "question",
                                   last_q.competency, replayed=True)
 
-            bank = interview.question_bank or []
+            # Pin this candidate to the published version for the whole interview.
+            if candidate.blueprint_version_id is None:
+                if interview.current_blueprint_version_id is None:
+                    raise InterviewError("This interview has no approved assessment")
+                candidate.blueprint_version_id = interview.current_blueprint_version_id
+            bp = await effective_blueprint(db, candidate, interview)
+            bank = bp["question_bank"] or []
             if not bank:
                 raise InterviewError("Interview has no questions")
             first = bank[0]
+            await db.execute(update(Interview).where(Interview.id == interview.id,
+                                                     Interview.blueprint_status == "approved")
+                             .values(blueprint_status="active"))
+            set_stage(candidate, "in_progress", strict=False)
             intro = f"Hello {candidate.name}, thanks for joining. I'm the AI interviewer for the {interview.role} role"
             intro += f" at {interview.company}." if interview.company else "."
-            intro += (f" This will take about {interview.time_budget_minutes} minutes and covers "
+            intro += (f" This will take about {bp['time_budget_minutes']} minutes and covers "
                       f"{len(bank)} main questions. Take your time and think out loud. ")
             if candidate.profile_verified_at and candidate.resume_skills:
                 intro += f"I see your background includes {', '.join(candidate.resume_skills[:3])}. "
@@ -172,7 +184,7 @@ class InterviewEngine:
             else:
                 if await self._last_interviewer_message(db, conv.id) is None:
                     raise NotStarted("Interview has not started")
-                bank = interview.question_bank or []
+                bank = (await effective_blueprint(db, candidate, interview))["question_bank"] or []
                 idx = min(conv.current_question_index, len(bank) - 1)
                 comp = bank[idx]["competency"] if bank else None
                 self._add_message(db, conv, MessageRole.CANDIDATE, text, turn_id, "answer", comp, idx)
@@ -203,6 +215,7 @@ class InterviewEngine:
                 conv.state = ConversationState.COMPLETED
                 candidate.status = CandidateStatus.COMPLETED
                 candidate.completed_at = now
+                set_stage(candidate, "completed", strict=False)
             else:
                 if plan["kind"] == "followup":
                     conv.current_followups += 1
@@ -227,6 +240,7 @@ class InterviewEngine:
                 conv.state = ConversationState.COMPLETED
                 candidate.status = CandidateStatus.COMPLETED
                 candidate.completed_at = now
+                set_stage(candidate, "completed", strict=False)
                 if candidate.started_at:
                     conv.time_elapsed_seconds = int((now - candidate.started_at).total_seconds())
                 await db.commit()
@@ -359,13 +373,14 @@ class InterviewEngine:
              "content": m.content if m.role == MessageRole.INTERVIEWER else untrusted_block("candidate_answer", m.content, 2000)}
             for m in reversed(recent)
         ]
-        budget = interview.time_budget_minutes * 60
+        bp = await effective_blueprint(db, candidate, interview)
+        budget = bp["time_budget_minutes"] * 60
         elapsed = (datetime.now(timezone.utc) - candidate.started_at).total_seconds() if candidate.started_at else 0
         resume = ""
         if candidate.profile_verified_at and candidate.resume_text:
             skills = ", ".join(candidate.resume_skills or [])
             resume = f"Skills: {skills}\n{candidate.resume_text}"
-        bank = interview.question_bank or []
+        bank = bp["question_bank"] or []
         return {
             "bank": bank,
             "index": min(conv.current_question_index, max(len(bank) - 1, 0)),

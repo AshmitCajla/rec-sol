@@ -18,12 +18,14 @@ from app.models import (
 )
 from app.schemas import LLMFullEvaluation
 from app.services.llm_service import llm_gateway
+from app.services.blueprint import effective_blueprint
+from app.services.pipeline import set_stage
 
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "2.0"
 MIN_QUOTE_CHARS = 12
-MIN_COVERAGE_FOR_RECOMMENDATION = 0.6
+MIN_COVERAGE_FOR_RECOMMENDATION = 0.6  # default; each blueprint version sets its own required_coverage
 
 EVALUATION_SYSTEM_PROMPT = """You are an expert technical interview evaluator, independent of the interviewer.
 Assess ONLY what the candidate said in this transcript.
@@ -61,8 +63,9 @@ def verify_quotes(quotes: list[str], candidate_turns: list[str]) -> list[str]:
     return verified
 
 
-def recommendation_for(overall: float | None, coverage: float) -> Recommendation:
-    if overall is None or coverage < MIN_COVERAGE_FOR_RECOMMENDATION:
+def recommendation_for(overall: float | None, coverage: float,
+                       required_coverage: float = MIN_COVERAGE_FOR_RECOMMENDATION) -> Recommendation:
+    if overall is None or coverage < required_coverage:
         return Recommendation.INSUFFICIENT_DATA
     if overall >= 4.25:
         return Recommendation.STRONG_ADVANCE
@@ -74,7 +77,8 @@ def recommendation_for(overall: float | None, coverage: float) -> Recommendation
 
 
 def post_process(llm: LLMFullEvaluation | None, weights: dict[str, float],
-                 turns_by_competency: dict[str, list[str]]) -> dict:
+                 turns_by_competency: dict[str, list[str]],
+                 required_coverage: float = MIN_COVERAGE_FOR_RECOMMENDATION) -> dict:
     proposed = {s.competency: s for s in (llm.competency_scores if llm else [])}
     rows = []
     for comp, weight in weights.items():
@@ -105,12 +109,32 @@ def post_process(llm: LLMFullEvaluation | None, weights: dict[str, float],
     coverage = round(assessed_weight / total_weight, 3)
     overall = round(sum(r["weight"] * r["score"] for r in assessed) / assessed_weight, 2) if assessed_weight else None
     return {"rows": rows, "coverage": coverage, "overall": overall,
-            "recommendation": recommendation_for(overall, coverage)}
+            "recommendation": recommendation_for(overall, coverage, required_coverage)}
 
 
 def _not_assessed(comp: str, weight: float, why: str) -> dict:
     return {"competency": comp, "weight": weight, "score": None, "status": "not_assessed", "evidence_quotes": [],
             "expected_elements": [], "missing_concepts": [], "explanation": why, "confidence": Confidence.LOW}
+
+
+def _rubric_lines(bp: dict) -> str:
+    """Recruiter-approved rubric per competency (trusted text from the pinned version)."""
+    lines = []
+    for comp, desc in (bp.get("competency_descriptions") or {}).items():
+        if desc:
+            lines.append(f"  {comp} means: {desc[:300]}")
+    for q in bp.get("question_bank") or []:
+        detail = []
+        if q.get("evaluation_rubric"):
+            detail.append(f"rubric: {q['evaluation_rubric'][:300]}")
+        if q.get("expected_concepts"):
+            detail.append(f"expected concepts: {', '.join(q['expected_concepts'][:8])}")
+        if q.get("expected_answer"):
+            detail.append(f"a strong answer: {q['expected_answer'][:300]}")
+        if detail:
+            lines.append(f"  [{q.get('competency')}] (importance {q.get('weight', 1.0)}) {q.get('question', '')[:200]} "
+                         f"-- {'; '.join(detail)}")
+    return ("\nAPPROVED RUBRIC:\n" + "\n".join(lines)) if lines else ""
 
 
 class EvaluationEngine:
@@ -123,8 +147,11 @@ class EvaluationEngine:
             messages = (await db.execute(
                 select(Message).where(Message.conversation_id == conv.id).order_by(Message.sequence_number)
             )).scalars().all()
-            weights = dict(interview.competency_weights or {})
-            role, rubric_version, interview_id = interview.role, interview.rubric_version, interview.id
+            bp = await effective_blueprint(db, candidate, interview)
+            weights = dict(bp["competency_weights"] or {})
+            role, rubric_version, interview_id = interview.role, bp["rubric_version"], interview.id
+            required_coverage = bp["required_coverage"]
+            rubric_lines = _rubric_lines(bp)
 
         turns_by_comp: dict[str, list[str]] = {}
         lines = []
@@ -139,7 +166,7 @@ class EvaluationEngine:
 
         llm_result, provider, model = None, "system", "no_evidence"
         if any(turns_by_comp.values()):
-            competencies = "\n".join(f"- {k}: {v * 100:.0f}%" for k, v in weights.items())
+            competencies = "\n".join(f"- {k}: {v * 100:.0f}%" for k, v in weights.items()) + rubric_lines
             llm_result, response = await llm_gateway.call_structured(
                 messages=[
                     {"role": "system", "content": EVALUATION_SYSTEM_PROMPT.format(
@@ -151,7 +178,7 @@ class EvaluationEngine:
             )
             provider, model = response.provider, response.model
 
-        result = post_process(llm_result, weights, turns_by_comp)
+        result = post_process(llm_result, weights, turns_by_comp, required_coverage)
 
         async with async_session() as db:
             latest = (await db.execute(
@@ -168,6 +195,9 @@ class EvaluationEngine:
             await db.flush()
             for row in result["rows"]:
                 db.add(EvaluationEvidence(evaluation_id=evaluation.id, **row))
+            cand = (await db.execute(select(Candidate).where(Candidate.id == candidate_id))).scalar_one()
+            if cand.stage == "completed":
+                set_stage(cand, "evaluated", strict=False)
             await db.commit()
             return evaluation
 

@@ -61,7 +61,10 @@ class QuestionBlueprint(BaseModel):
     expected_concepts: list[str] = []
     evaluation_rubric: str = ""
     allowed_followups: list[str] = []
-    max_time_seconds: int = 180
+    max_time_seconds: int = Field(default=180, ge=30, le=1200)
+    # Relative importance within its competency; shown to the evaluator. Competency weights set the overall score.
+    weight: float = Field(default=1.0, gt=0, le=5)
+    expected_answer: str = Field(default="", max_length=2000)
 
 
 class CompetencyWeight(BaseModel):
@@ -69,11 +72,27 @@ class CompetencyWeight(BaseModel):
     weight: float = Field(ge=0, le=1)
 
 
-class InterviewCreate(BaseModel):
-    title: str
-    role: str
+SENIORITY = "^(intern|junior|mid|senior|staff|principal)$"
+DIFFICULTY = "^(easy|medium|hard)$"
+
+
+class JobFields(BaseModel):
+    description: str | None = Field(default=None, max_length=20000)
+    seniority: str | None = Field(default=None, pattern=SENIORITY)
+    required_skills: list[str] = Field(default=[], max_length=50)
+    optional_skills: list[str] = Field(default=[], max_length=50)
+    min_years_experience: int | None = Field(default=None, ge=0, le=50)
+    difficulty: str = Field(default="medium", pattern=DIFFICULTY)
+    assessment_expectations: str | None = Field(default=None, max_length=5000)
+
+
+class InterviewCreate(JobFields):
+    title: str = Field(min_length=1, max_length=255)
+    role: str = Field(min_length=1, max_length=255)
     company: str = ""
     criteria: list[str] = []
+    competency_descriptions: dict[str, str] = {}
+    required_coverage: float = Field(default=0.6, ge=0.3, le=1.0)
     question_bank: list[QuestionBlueprint] = []
     competency_weights: list[CompetencyWeight] = []
     time_budget_minutes: int = Field(default=30, ge=5, le=120)
@@ -98,6 +117,18 @@ class InterviewOut(BaseModel):
     expires_at: datetime | None
     blueprint_status: str = "draft"
     blueprint_approved_at: datetime | None = None
+    blueprint_has_draft_changes: bool = False
+    current_blueprint_version_id: uuid.UUID | None = None
+    current_blueprint_version: int | None = None
+    description: str | None = None
+    seniority: str | None = None
+    required_skills: list = []
+    optional_skills: list = []
+    min_years_experience: int | None = None
+    difficulty: str = "medium"
+    assessment_expectations: str | None = None
+    competency_descriptions: dict = {}
+    required_coverage: float = 0.6
     proctoring_mode: str = "standard"
     created_at: datetime
     share_link: str | None = None
@@ -107,12 +138,21 @@ class InterviewOut(BaseModel):
 
 
 class InterviewUpdate(BaseModel):
-    title: str | None = None
-    role: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    role: str | None = Field(default=None, min_length=1, max_length=255)
     company: str | None = None
     criteria: list[str] | None = None
+    description: str | None = Field(default=None, max_length=20000)
+    seniority: str | None = Field(default=None, pattern=SENIORITY)
+    required_skills: list[str] | None = Field(default=None, max_length=50)
+    optional_skills: list[str] | None = Field(default=None, max_length=50)
+    min_years_experience: int | None = Field(default=None, ge=0, le=50)
+    difficulty: str | None = Field(default=None, pattern=DIFFICULTY)
+    assessment_expectations: str | None = Field(default=None, max_length=5000)
     question_bank: list[QuestionBlueprint] | None = None
     competency_weights: list[CompetencyWeight] | None = None
+    competency_descriptions: dict[str, str] | None = None
+    required_coverage: float | None = Field(default=None, ge=0.3, le=1.0)
     time_budget_minutes: int | None = Field(default=None, ge=5, le=120)
     status: InterviewStatus | None = None
     proctoring_mode: str | None = Field(default=None, pattern="^(strict|standard|off)$")
@@ -151,7 +191,17 @@ class CandidateOut(BaseModel):
     created_at: datetime
     invite_expires_at: datetime | None = None
     erased_at: datetime | None = None
+    stage: str = "needs_review"
+    invited_at: datetime | None = None
+    scheduled_for: datetime | None = None
+    blueprint_version_id: uuid.UUID | None = None
+    resume_profile: dict = {}
     model_config = {"from_attributes": True}
+
+    @field_validator("resume_profile", mode="before")
+    @classmethod
+    def _profile(cls, v):
+        return v or {}
 
 
 class MessageOut(BaseModel):

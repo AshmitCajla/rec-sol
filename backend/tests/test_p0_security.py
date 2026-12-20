@@ -23,6 +23,10 @@ async def _sql(q: str, **params):
         return (await conn.execute(text(q), params))
 
 
+async def _mark_evaluated(cid):
+    await _sql("UPDATE candidates SET status = 'COMPLETED', completed_at = now(), stage = 'evaluated' WHERE id = :c", c=cid)
+
+
 # ---------- candidate sessions ----------
 
 async def test_expired_tampered_and_wrong_type_candidate_tokens_rejected(client):
@@ -127,6 +131,7 @@ async def test_full_tenant_isolation_matrix(client):
     cid, _, _ = await invited_candidate(client, hr_a, iv["id"])
     await _sql("INSERT INTO evaluations (id, candidate_id, interview_id, version, overall_score, coverage) "
                "VALUES (:e, :c, :i, 1, 4.0, 1.0)", e=(ev := str(uuid.uuid4())), c=cid, i=iv["id"])
+    await _mark_evaluated(cid)
     own = await client.post(f"/api/evaluations/{ev}/review", json={"decision": "hold", "feedback": "ok"}, headers=hr_a)
     assert own.status_code == 200
 
@@ -208,6 +213,7 @@ async def test_review_decisions_and_override_audit(client):
     ev = str(uuid.uuid4())
     await _sql("INSERT INTO evaluations (id, candidate_id, interview_id, version, overall_score, coverage, "
                "overall_recommendation) VALUES (:e, :c, :i, 1, 2.0, 1.0, 'REJECT')", e=ev, c=cid, i=iv["id"])
+    await _mark_evaluated(cid)
     url = f"/api/evaluations/{ev}/review"
     assert (await client.post(url, json={"decision": "advance"}, headers=hr)).status_code == 422  # reason required
     assert (await client.post(url, json={"decision": "advance", "feedback": ""}, headers=hr)).status_code == 422
@@ -251,7 +257,8 @@ async def _completed_candidate_with_data(client, hr, iv_id, name="Asha Rao"):
                "explanation, confidence) VALUES (gen_random_uuid(), :e, 'APIs', 1.0, 4, 'assessed', "
                "'[\"my secret project at Initech\"]', 'quoted Initech', 'HIGH')", e=ev)
     await _sql("UPDATE candidates SET resume_text = 'Asha Rao, asha@x.io, +91 99999', status = 'COMPLETED', "
-               "completed_at = now() - interval '400 days', created_at = now() - interval '400 days' WHERE id = :c", c=cid)
+               "completed_at = now() - interval '400 days', created_at = now() - interval '400 days', stage = 'evaluated' "
+               "WHERE id = :c", c=cid)
     await client.post(f"/api/evaluations/{ev}/review", json={"decision": "advance", "feedback": "Asha was great"}, headers=hr)
     return cid, token, invite, ev
 
@@ -306,6 +313,7 @@ async def test_retention_purges_only_expired_records(client, monkeypatch):
     old, _, _, _ = await _completed_candidate_with_data(client, hr, iv["id"], name="Old")
     fresh, _, _ = await invited_candidate(client, hr, iv["id"], name="Fresh")
     await _sql("UPDATE candidates SET resume_text = 'fresh resume' WHERE id = :c", c=fresh)
+    await _sql("""UPDATE candidates SET resume_profile = '{"fields": {"name": {"value": "x"}}}'""")
     await _sql("UPDATE proctoring_violations SET timestamp = now() - interval '100 days' WHERE candidate_id = :c", c=old)
 
     async with async_session() as db:
@@ -319,6 +327,8 @@ async def test_retention_purges_only_expired_records(client, monkeypatch):
     assert (counts.resumes, counts.messages, counts.proctoring_events) == (1, 1, 1)
     resumes = dict((await _sql("SELECT name, resume_text FROM candidates")).all())
     assert resumes == {"Old": None, "Fresh": "fresh resume"}
+    profiles = dict((await _sql("SELECT name, resume_profile FROM candidates")).all())
+    assert profiles["Old"] == {} and profiles["Fresh"] != {}
     assert (await _sql("SELECT count(*) FROM messages")).scalar_one() == 0
 
     monkeypatch.setattr(get_settings(), "retention_resume_days", 0)  # 0 disables a category

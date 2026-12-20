@@ -1,10 +1,9 @@
-import asyncio
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update, func
+from sqlalchemy import select, update, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import (
     get_current_user, get_current_candidate, get_org_candidate, get_org_interview,
@@ -15,12 +14,17 @@ from app.database import get_db
 from app.models import (
     Interview, Candidate, CandidateBatch, Conversation, Message, User,
     CandidateStatus, ConversationState, InterviewStatus, ProctoringViolation, UserRole,
+    ResumeUpload, EmailMessage,
 )
+from app.services.email_service import invitation_email, queue_email, recent_email_exists
+from app.services.jobs import enqueue, ensure_capacity
+from app.services.pipeline import set_stage, STAGES
+from app.services.resume_pipeline import sniff, file_digest
 from app.services.privacy import erase_candidate
 from app.ratelimit import rate_limit, hit
 from app.schemas import CandidateCreate, CandidateOut, CandidateProfileUpdate, MessageOut
 from app.services.sessions import sessions
-from app.services.resume_service import extract_text_from_pdf, parse_resume_text, ResumeError
+from app.services.resume_service import ResumeError
 
 router = APIRouter(prefix="/api", tags=["candidates"])
 
@@ -42,7 +46,9 @@ def _interview_open(interview: Interview) -> None:
         raise HTTPException(400, "Interview is not active")
     if interview.expires_at and interview.expires_at < datetime.now(timezone.utc):
         raise HTTPException(400, "Interview link has expired")
-    if interview.blueprint_status != "approved":
+    if interview.blueprint_status == "completed":
+        raise HTTPException(400, "This assessment is closed to new candidates")
+    if interview.current_blueprint_version_id is None or interview.blueprint_status == "draft":
         raise HTTPException(400, "Interview is not open yet: the assessment blueprint has not been approved")
 
 
@@ -103,7 +109,8 @@ async def register_via_share_link(share_token: str, body: CandidateCreate, db: A
     if claimed is None:
         raise HTTPException(400, "This interview link has reached its maximum number of candidates")
 
-    candidate, _ = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip())
+    candidate, _ = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip(),
+                                        stage="invited", invited_at=datetime.now(timezone.utc))
     return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
             "candidate_name": candidate.name, **_public_interview(interview)}
 
@@ -191,17 +198,32 @@ async def get_own_conversation(candidate: Candidate = Depends(get_current_candid
 @router.get("/interviews/{interview_id}/candidates", response_model=list[CandidateOut])
 async def list_candidates(
     interview_id: uuid.UUID,
+    response: Response,
     batch_id: uuid.UUID | None = None,
+    stage: str | None = None,
+    q: str | None = None,
     limit: int = 100,
     offset: int = 0,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Filters: batch, pipeline stage (comma-separated), name/email search. Total count in X-Total-Count."""
     await get_org_interview(interview_id, user, db)
-    q = select(Candidate).where(Candidate.interview_id == interview_id)
+    query = select(Candidate).where(Candidate.interview_id == interview_id)
     if batch_id:
-        q = q.where(Candidate.batch_id == batch_id)
-    result = await db.execute(q.order_by(Candidate.created_at.desc()).limit(min(max(limit, 1), 500)).offset(max(offset, 0)))
+        query = query.where(Candidate.batch_id == batch_id)
+    if stage:
+        stages = [s for s in stage.split(",") if s in STAGES]
+        if not stages:
+            raise HTTPException(400, f"Unknown stage. Use one of: {', '.join(STAGES)}")
+        query = query.where(Candidate.stage.in_(stages))
+    if q and q.strip():
+        term = f"%{q.strip()[:100].replace('%', '').replace('_', '')}%"
+        query = query.where(or_(Candidate.name.ilike(term), Candidate.email.ilike(term)))
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar()
+    response.headers["X-Total-Count"] = str(total)
+    result = await db.execute(query.order_by(Candidate.created_at.desc())
+                              .limit(min(max(limit, 1), 500)).offset(max(offset, 0)))
     return result.scalars().all()
 
 
@@ -237,8 +259,12 @@ async def update_candidate(
         setattr(candidate, field, value)
     if verified is True:
         candidate.profile_verified_at = datetime.now(timezone.utc)
+        if candidate.stage == "needs_review":
+            set_stage(candidate, "reviewed")
     elif verified is False:
         candidate.profile_verified_at = None
+        if candidate.stage == "reviewed":
+            set_stage(candidate, "needs_review")
     audit(db, user, "candidate_profile_updated", "candidate", candidate.id,
           {"fields": sorted(changes), "verified": verified}, request)
     await db.flush()
@@ -249,19 +275,9 @@ async def update_candidate(
 async def regenerate_invite(candidate_id: uuid.UUID, request: Request,
                             user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     candidate = await get_org_candidate(candidate_id, user, db)
-    if candidate.status == CandidateStatus.COMPLETED:
-        raise HTTPException(400, "Candidate has already completed the interview")
-    if candidate.erased_at is not None:
-        raise HTTPException(400, "Candidate data has been erased")
-    token = secrets.token_urlsafe(32)
-    candidate.invite_token_hash = hash_token(token)
-    candidate.invite_expires_at = _invite_expiry()
-    # Old links and every session issued from them stop working immediately.
-    candidate.session_epoch = (candidate.session_epoch or 0) + 1
-    await sessions.revoke(candidate.id)
-    audit(db, user, "candidate_invite_regenerated", "candidate", candidate.id,
-          {"expires_at": candidate.invite_expires_at.isoformat()}, request)
-    return {"invite_link": f"/interview/invite/{token}", "expires_at": candidate.invite_expires_at.isoformat()}
+    interview = await get_org_interview(candidate.interview_id, user, db)
+    result = await _issue_invite(db, candidate, interview, user, request, send_email=False)
+    return {"invite_link": result["invite_link"], "expires_at": result["expires_at"]}
 
 
 @router.get("/candidates/{candidate_id}/violations")
@@ -292,61 +308,209 @@ async def bulk_upload_candidates(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Validate file types now, parse in the background. Poll GET /api/batches/{batch_id} for progress."""
     interview = await get_org_interview(interview_id, user, db)
     _interview_open(interview)
     if len(files) > MAX_BULK_FILES:
         raise HTTPException(400, f"Maximum {MAX_BULK_FILES} files per upload")
-
-    sem = asyncio.Semaphore(get_settings().resume_parse_concurrency)
-
-    async def parse(file: UploadFile) -> dict:
-        name = file.filename or "unknown"
-        try:
-            data = await file.read(5 * 1024 * 1024 + 1)
-            text = await extract_text_from_pdf(data)
-            async with sem:
-                parsed, ai_parsed = await parse_resume_text(text)
-            return {"filename": name, "ok": True, "text": text, "parsed": parsed, "ai_parsed": ai_parsed}
-        except ResumeError as e:
-            return {"filename": name, "ok": False, "error": str(e)}
-
-    parsed_files = await asyncio.gather(*(parse(f) for f in files))
+    await ensure_capacity("resume", len(files))
 
     batch = CandidateBatch(interview_id=interview.id, name=f"Upload {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC",
                            source="bulk_upload", created_by=user.id)
     db.add(batch)
     await db.flush()
 
-    existing_emails = {e.lower() for e in (await db.execute(
-        select(Candidate.email).where(Candidate.interview_id == interview.id, Candidate.email.is_not(None))
-    )).scalars().all()}
-
-    results = []
-    for item in parsed_files:
-        if not item["ok"]:
-            results.append({"filename": item["filename"], "status": "error", "error": item["error"]})
+    results, queued = [], []
+    for f in files:
+        name = (f.filename or "unknown")[:255]
+        data = await f.read(5 * 1024 * 1024 + 1)
+        try:
+            file_type = sniff(data)
+        except ResumeError as e:
+            results.append({"filename": name, "status": "error", "error": str(e)})
             continue
-        p = item["parsed"]
-        if p.email and p.email.lower() in existing_emails:
-            results.append({"filename": item["filename"], "status": "duplicate", "name": p.name, "email": p.email,
-                            "error": "A candidate with this email already exists for this interview"})
-            continue
-        candidate, invite_token = await _new_candidate(
-            db, interview.id, p.name, p.email, batch_id=batch.id, resume_text=item["text"],
-            resume_skills=p.skills, resume_experience=p.experience,
-        )
-        if p.email:
-            existing_emails.add(p.email.lower())
-        results.append({
-            "filename": item["filename"], "status": "success", "candidate_id": str(candidate.id),
-            "name": p.name, "email": p.email, "skills": p.skills, "experience_years": p.years_of_experience,
-            "ai_parsed": item["ai_parsed"], "needs_review": True,
-            "invite_link": f"/interview/invite/{invite_token}",
-        })
+        upload = ResumeUpload(batch_id=batch.id, interview_id=interview.id, filename=name, file_type=file_type,
+                              file_sha256=file_digest(data), file_bytes=data, status="queued")
+        db.add(upload)
+        await db.flush()
+        queued.append(str(upload.id))
+        results.append({"filename": name, "status": "queued", "upload_id": str(upload.id), "file_type": file_type})
 
     audit(db, user, "resumes_bulk_uploaded", "candidate_batch", batch.id,
-          {"files": len(files), "created": sum(r["status"] == "success" for r in results)}, request)
+          {"files": len(files), "queued": len(queued)}, request)
+    await db.commit()  # the worker must see the rows before it receives the ids
+    for upload_id in queued:
+        await enqueue("resume", upload_id)
     return {"batch_id": str(batch.id), "uploaded": len(results), "results": results}
+
+
+def _upload_out(u: ResumeUpload) -> dict:
+    return {"id": str(u.id), "filename": u.filename, "file_type": u.file_type, "status": u.status,
+            "attempts": u.attempts, "error": u.error, "ocr_used": u.ocr_used, "ai_parsed": u.ai_parsed,
+            "candidate_id": str(u.candidate_id) if u.candidate_id else None,
+            "retryable": u.status == "failed" and u.file_bytes is not None}
+
+
+@router.get("/batches/{batch_id}")
+async def batch_progress(batch_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    batch = (await db.execute(
+        select(CandidateBatch).join(Interview, Interview.id == CandidateBatch.interview_id)
+        .where(CandidateBatch.id == batch_id, Interview.org_id == user.org_id))).scalar_one_or_none()
+    if batch is None:
+        raise HTTPException(404, "Batch not found")
+    uploads = (await db.execute(select(ResumeUpload).where(ResumeUpload.batch_id == batch.id)
+                                .order_by(ResumeUpload.created_at))).scalars().all()
+    counts = {s: 0 for s in ("queued", "processing", "parsed", "duplicate", "failed")}
+    for u in uploads:
+        counts[u.status] = counts.get(u.status, 0) + 1
+    done = counts["parsed"] + counts["duplicate"] + counts["failed"]
+    return {"id": str(batch.id), "name": batch.name, "interview_id": str(batch.interview_id), "total": len(uploads),
+            "done": done, "finished": done == len(uploads), "counts": counts,
+            "uploads": [_upload_out(u) for u in uploads]}
+
+
+@router.post("/resume-uploads/{upload_id}/retry")
+async def retry_upload(upload_id: uuid.UUID, request: Request,
+                       user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    upload = (await db.execute(
+        select(ResumeUpload).join(Interview, Interview.id == ResumeUpload.interview_id)
+        .where(ResumeUpload.id == upload_id, Interview.org_id == user.org_id))).scalar_one_or_none()
+    if upload is None:
+        raise HTTPException(404, "Upload not found")
+    if upload.status != "failed" or upload.file_bytes is None:
+        raise HTTPException(409, "Only failed uploads whose file is still stored can be retried; upload the file again")
+    upload.status, upload.attempts, upload.error = "queued", 0, None
+    audit(db, user, "resume_upload_retried", "resume_upload", upload.id, None, request)
+    await db.commit()
+    await enqueue("resume", str(upload.id))
+    return _upload_out(upload)
+
+
+@router.get("/candidates/{candidate_id}/resume")
+async def resume_preview(candidate_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Extracted text and structured profile with per-field confidence and source snippets.
+    The original file is not kept after parsing (see docs/DATA_PRIVACY.md)."""
+    c = await get_org_candidate(candidate_id, user, db)
+    upload = (await db.execute(select(ResumeUpload).where(ResumeUpload.candidate_id == c.id, ResumeUpload.status == "parsed")
+                               .limit(1))).scalar_one_or_none()
+    return {"text": c.resume_text, "profile": c.resume_profile or {}, "verified": c.profile_verified_at is not None,
+            "file": {"filename": upload.filename, "file_type": upload.file_type, "ocr_used": upload.ocr_used}
+            if upload else None}
+
+
+# ---------- Invitations ----------
+
+class InvitationRequest(BaseModel):
+    send_email: bool = True
+    scheduled_for: datetime | None = None
+    reminder: bool = False
+
+
+class BulkInvitationRequest(BaseModel):
+    candidate_ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    scheduled_for: datetime | None = None
+
+
+INVITABLE = {"reviewed", "invited", "scheduled"}
+
+
+async def _issue_invite(db, candidate: Candidate, interview: Interview, user: User, request: Request, *,
+                        send_email: bool, scheduled_for: datetime | None = None, reminder: bool = False) -> dict:
+    """New personal link (revoking older links and sessions), stage update and optional email."""
+    if candidate.erased_at is not None:
+        raise HTTPException(400, "Candidate data has been erased")
+    if candidate.status == CandidateStatus.COMPLETED:
+        raise HTTPException(400, "Candidate has already completed the interview")
+    if candidate.stage == "needs_review":
+        raise HTTPException(409, "Review and verify this candidate's profile before inviting them")
+    if candidate.stage not in INVITABLE | {"in_progress"}:
+        raise HTTPException(409, f"Cannot invite a candidate in stage '{candidate.stage}'")
+    _interview_open(interview)
+    if send_email:
+        if not candidate.email:
+            raise HTTPException(400, "This candidate has no email address; copy the link instead")
+        if await recent_email_exists(db, candidate.id, ("invitation", "reminder")):
+            raise HTTPException(429, "An invitation was sent to this candidate less than a minute ago")
+    if reminder and candidate.stage not in ("invited", "scheduled"):
+        raise HTTPException(409, "Reminders can only be sent to invited candidates")
+
+    token = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    candidate.invite_token_hash = hash_token(token)
+    candidate.invite_expires_at = _invite_expiry()
+    candidate.session_epoch = (candidate.session_epoch or 0) + 1
+    await sessions.revoke(candidate.id)
+    if candidate.stage != "in_progress":
+        candidate.scheduled_for = scheduled_for
+        set_stage(candidate, "scheduled" if scheduled_for else "invited")
+        candidate.invited_at = candidate.invited_at if reminder else now
+    path = f"/interview/invite/{token}"
+    email = None
+    if send_email:
+        subject, body = invitation_email(candidate.name, interview.role, interview.company,
+                                         interview.time_budget_minutes, candidate.invite_expires_at,
+                                         candidate.scheduled_for, reminder)
+        email = queue_email(db, org_id=interview.org_id, candidate_id=candidate.id,
+                            kind="reminder" if reminder else "invitation", to_email=candidate.email,
+                            subject=subject, body=body, link=f"{get_settings().app_base_url}{path}",
+                            created_by=user.id)
+        await db.flush()
+    audit(db, user, "candidate_reminder_sent" if reminder else "candidate_invited", "candidate", candidate.id,
+          {"email": bool(send_email), "expires_at": candidate.invite_expires_at.isoformat(),
+           "scheduled_for": scheduled_for.isoformat() if scheduled_for else None}, request)
+    return {"candidate_id": str(candidate.id), "invite_link": path, "expires_at": candidate.invite_expires_at.isoformat(),
+            "stage": candidate.stage, "email_id": str(email.id) if email else None,
+            "email_status": email.status if email else None}
+
+
+@router.post("/candidates/{candidate_id}/invitations")
+async def invite_candidate(candidate_id: uuid.UUID, body: InvitationRequest, request: Request,
+                           user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    candidate = await get_org_candidate(candidate_id, user, db)
+    interview = await get_org_interview(candidate.interview_id, user, db)
+    result = await _issue_invite(db, candidate, interview, user, request, send_email=body.send_email,
+                                 scheduled_for=body.scheduled_for, reminder=body.reminder)
+    await db.commit()
+    if result["email_id"]:
+        await enqueue("email", result["email_id"])
+    return result
+
+
+@router.post("/interviews/{interview_id}/invitations")
+async def bulk_invite(interview_id: uuid.UUID, body: BulkInvitationRequest, request: Request,
+                      user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Email personal invitations to many candidates. Each candidate is handled independently."""
+    interview = await get_org_interview(interview_id, user, db)
+    _interview_open(interview)
+    await ensure_capacity("email", len(body.candidate_ids))
+    candidates = {c.id: c for c in (await db.execute(select(Candidate).where(
+        Candidate.id.in_(body.candidate_ids), Candidate.interview_id == interview.id))).scalars().all()}
+    results, email_ids = [], []
+    for cid in body.candidate_ids:
+        c = candidates.get(cid)
+        if c is None:
+            results.append({"candidate_id": str(cid), "status": "skipped", "reason": "Not in this interview"})
+            continue
+        try:
+            r = await _issue_invite(db, c, interview, user, request, send_email=True, scheduled_for=body.scheduled_for)
+            results.append({**r, "status": "queued"})
+            email_ids.append(r["email_id"])
+        except HTTPException as e:
+            results.append({"candidate_id": str(cid), "name": c.name, "status": "skipped", "reason": e.detail})
+    await db.commit()
+    for eid in email_ids:
+        await enqueue("email", eid)
+    return {"queued": len(email_ids), "skipped": len(results) - len(email_ids), "results": results}
+
+
+@router.get("/candidates/{candidate_id}/emails")
+async def candidate_emails(candidate_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    c = await get_org_candidate(candidate_id, user, db)
+    rows = (await db.execute(select(EmailMessage).where(EmailMessage.candidate_id == c.id)
+                             .order_by(EmailMessage.created_at.desc()))).scalars().all()
+    return [{"id": str(m.id), "kind": m.kind, "to": m.to_email, "status": m.status, "attempts": m.attempts,
+             "error": m.last_error, "backend": m.backend, "created_at": m.created_at.isoformat() if m.created_at else None,
+             "sent_at": m.sent_at.isoformat() if m.sent_at else None} for m in rows]
 
 
 @router.post("/interviews/{interview_id}/candidates/add")
@@ -357,7 +521,8 @@ async def add_candidate_manually(
     interview = await get_org_interview(interview_id, user, db)
     _interview_open(interview)
     candidate, invite_token = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip(),
-                                                   profile_verified_at=datetime.now(timezone.utc))
+                                                   profile_verified_at=datetime.now(timezone.utc),
+                                                   stage="invited", invited_at=datetime.now(timezone.utc))
     audit(db, user, "candidate_added", "candidate", candidate.id,
           {"invite_expires_at": candidate.invite_expires_at.isoformat()}, request)
     return {"candidate_id": str(candidate.id), "name": candidate.name, "email": candidate.email,

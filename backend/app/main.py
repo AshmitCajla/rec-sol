@@ -18,6 +18,11 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.validate_runtime()
+    from app.services.jobs import register_local_handler
+    from app.services.resume_pipeline import process_resume_upload
+    from app.services.email_service import deliver
+    register_local_handler("resume", process_resume_upload)
+    register_local_handler("email", deliver)
     yield
     await close_redis()
     await engine.dispose()
@@ -101,11 +106,14 @@ async def metrics(request: Request):
     from app.services.sessions import sessions
     from app.services.llm_service import llm_gateway
     from app.services.eval_queue import queue_depth
+    from app.services import jobs
     pool = engine.pool
     return {
         "connected_sessions": await sessions.count(),
         "llm_slots_in_use": await llm_gateway.limiter.in_use(),
         "llm_capacity": llm_gateway.limiter.capacity,
         "evaluation_queue_depth": await queue_depth(),
+        "resume_queue_depth": await jobs.depth("resume"),
+        "email_queue_depth": await jobs.depth("email"),
         "db_pool": {"size": pool.size(), "checked_out": pool.checkedout(), "overflow": pool.overflow()},
     }

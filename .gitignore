@@ -6,3 +6,4 @@ venv/
 .env
 .env.local
 .e2e-test-account
+backend/var/

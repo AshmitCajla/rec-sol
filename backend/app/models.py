@@ -2,7 +2,7 @@ import uuid
 import enum
 from datetime import datetime
 from sqlalchemy import (
-    Column, String, Integer, Float, Boolean, DateTime, Text, ForeignKey,
+    Column, String, Integer, Float, Boolean, DateTime, Text, ForeignKey, LargeBinary,
     Enum as SAEnum, UniqueConstraint, Index, func
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -114,7 +114,23 @@ class Interview(Base):
     expires_at = Column(DateTime(timezone=True))
     max_uses = Column(Integer, default=0)
     uses_count = Column(Integer, nullable=False, default=0, server_default="0")
-    # draft -> approved. Invites and share-link registration require an approved blueprint.
+    # Job definition (recruiter-authored).
+    description = Column(Text)
+    seniority = Column(String(20))  # intern | junior | mid | senior | staff | principal
+    required_skills = Column(JSONB, nullable=False, default=list, server_default="[]")
+    optional_skills = Column(JSONB, nullable=False, default=list, server_default="[]")
+    min_years_experience = Column(Integer)
+    difficulty = Column(String(10), nullable=False, default="medium", server_default="medium")  # easy | medium | hard
+    assessment_expectations = Column(Text)
+    # Working copy of the blueprint (question_bank, competency_weights above plus these). Published as an
+    # immutable BlueprintVersion on approval; candidates are pinned to the version they start on.
+    competency_descriptions = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    required_coverage = Column(Float, nullable=False, default=0.6, server_default="0.6")
+    current_blueprint_version_id = Column(UUID(as_uuid=True), ForeignKey("blueprint_versions.id", use_alter=True,
+                                                                         name="fk_interviews_current_blueprint_version"))
+    blueprint_has_draft_changes = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Lifecycle of the published assessment: draft -> approved -> active -> completed.
+    # draft: never approved. approved: published, nobody started. active: a candidate started. completed: closed.
     blueprint_status = Column(String(20), nullable=False, default="draft", server_default="draft")
     blueprint_approved_at = Column(DateTime(timezone=True))
     blueprint_approved_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
@@ -126,6 +142,24 @@ class Interview(Base):
     created_by_user = relationship("User", back_populates="interviews", foreign_keys=[created_by])
     candidates = relationship("Candidate", back_populates="interview")
     evaluations = relationship("Evaluation", back_populates="interview")
+
+
+class BlueprintVersion(Base):
+    """Immutable snapshot of an approved assessment. Never updated after insert."""
+    __tablename__ = "blueprint_versions"
+    __table_args__ = (UniqueConstraint("interview_id", "version", name="uq_blueprint_version"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    rubric_version = Column(String(50), nullable=False)
+    question_bank = Column(JSONB, nullable=False)
+    competency_weights = Column(JSONB, nullable=False)
+    competency_descriptions = Column(JSONB, nullable=False, default=dict)
+    required_coverage = Column(Float, nullable=False)
+    time_budget_minutes = Column(Integer, nullable=False)
+    approved_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
+    approved_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class CandidateBatch(Base):
@@ -162,6 +196,14 @@ class Candidate(Base):
     resume_experience = Column(JSONB, default=list)
     invite_token_hash = Column(String(255), unique=True)
     invite_expires_at = Column(DateTime(timezone=True))
+    invited_at = Column(DateTime(timezone=True))
+    scheduled_for = Column(DateTime(timezone=True))
+    # Recruitment pipeline stage; transitions validated in app/services/pipeline.py.
+    stage = Column(String(20), nullable=False, default="needs_review", server_default="needs_review", index=True)
+    # Assessment version this candidate is measured against (set when the interview starts).
+    blueprint_version_id = Column(UUID(as_uuid=True), ForeignKey("blueprint_versions.id", name="fk_candidates_blueprint_version"))
+    # Full extraction: phone, education, projects, achievements, per-field confidence and source snippets.
+    resume_profile = Column(JSONB, nullable=False, default=dict, server_default="{}")
     # Bumped to revoke every issued candidate session token (invite regenerated, data erased).
     session_epoch = Column(Integer, nullable=False, default=0, server_default="0")
     erased_at = Column(DateTime(timezone=True))
@@ -305,3 +347,49 @@ class AuditLog(Base):
     meta = Column("metadata", JSONB, default=dict)
     ip_address = Column(String(45))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class ResumeUpload(Base):
+    """One uploaded file in a batch. File bytes are deleted as soon as parsing finishes."""
+    __tablename__ = "resume_uploads"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("candidate_batches.id"), nullable=False, index=True)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
+    filename = Column(String(255), nullable=False)
+    file_type = Column(String(10), nullable=False)  # pdf | docx
+    file_sha256 = Column(String(64), nullable=False)
+    file_bytes = Column(LargeBinary)
+    # queued | processing | parsed | duplicate | failed
+    status = Column(String(20), nullable=False, default="queued", index=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    error = Column(Text)
+    ocr_used = Column(Boolean, nullable=False, default=False, server_default="false")
+    ai_parsed = Column(Boolean)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class EmailMessage(Base):
+    """Outbox. status: queued -> sending -> accepted (mail server took it) | captured (dev, not sent) | failed.
+    'accepted' is not 'delivered': SMTP acceptance does not prove the inbox received it."""
+    __tablename__ = "email_messages"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), index=True)
+    kind = Column(String(30), nullable=False)  # invitation | reminder | completion_notice
+    to_email = Column(String(255), nullable=False)
+    subject = Column(String(255), nullable=False)
+    body_text = Column(Text, nullable=False)  # contains {link} placeholder; never the live token
+    # Live invite URL, held only until the message is handed to the mail server, then cleared.
+    secret_link = Column(Text)
+    status = Column(String(20), nullable=False, default="queued", index=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    last_error = Column(Text)
+    backend = Column(String(20))
+    provider_message_id = Column(String(255))
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    sent_at = Column(DateTime(timezone=True))

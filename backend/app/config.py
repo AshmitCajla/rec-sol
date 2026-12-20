@@ -51,6 +51,20 @@ class Settings(BaseSettings):
 
     max_ws_sessions: int = 20000  # global when Redis is configured, otherwise per process
     resume_parse_concurrency: int = 4
+    resume_max_attempts: int = 3
+    ocr_enabled: bool = True
+    ocr_tessdata: str = ""  # path to tessdata; auto-detected from common locations when empty
+
+    # Email: console (log only) | file (write .eml to email_outbox_dir) | smtp
+    email_backend: str = "file"
+    email_outbox_dir: str = "var/outbox"
+    email_from: str = "Rec-sol <no-reply@localhost>"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_starttls: bool = True
+    app_base_url: str = "http://localhost:3000"  # used to build links in emails
     trust_proxy_headers: bool = False
     trusted_proxy_hops: int = 1  # proxies we run in front of the app; the client IP is that many entries from the right
 
@@ -70,6 +84,11 @@ class Settings(BaseSettings):
                 raise RuntimeError("LLM_PROVIDER=mock is not allowed outside development/test")
             if not self.redis_url:
                 raise RuntimeError("REDIS_URL is required outside development/test")
+            if self.email_backend != "smtp" or not self.smtp_host:
+                # 'file' and 'console' never send anything; recruiters would believe invitations went out.
+                raise RuntimeError("Outside development/test set EMAIL_BACKEND=smtp and SMTP_HOST")
+            if self.app_base_url.startswith("http://localhost"):
+                raise RuntimeError("APP_BASE_URL must be the public frontend URL (it is used in invitation links)")
 
 
 @lru_cache

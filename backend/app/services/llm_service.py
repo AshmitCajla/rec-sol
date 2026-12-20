@@ -147,8 +147,18 @@ def _mock_structured(schema, messages) -> dict:
              "evidence_quotes": [answers[c][:60]] if c in answers else [], "expected_elements": [],
              "missing_concepts": [], "explanation": "mock", "confidence": "medium"} for c in comps]}
     if name == "ParsedResume":
-        first = prompt.split("<resume>")[-1].strip().splitlines()
-        return {"name": first[0][:80] if first else "Unknown", "email": "", "skills": ["python"], "experience": []}
+        # Deterministic test double: reads only what is literally in the resume text.
+        body = prompt.split("<resume>")[-1].split("</resume>")[0].strip()
+        lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        email = re.search(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", body)
+        phone = re.search(r"\+?\d[\d\s().-]{8,16}\d", body)
+        known = ["Python", "Go", "Kafka", "PostgreSQL", "Redis", "Kubernetes", "React", "TypeScript", "Java"]
+        skills = [k for k in known if re.search(rf"\b{re.escape(k)}\b", body)]
+        projects = [{"name": ln.split(":", 1)[1].strip()[:80], "description": ln, "technologies": skills[:3],
+                     "contribution": ""} for ln in lines if ln.lower().startswith("project:")]
+        return {"name": lines[0][:80] if lines else "Unknown", "email": email.group(0) if email else "",
+                "phone": phone.group(0) if phone else "", "skills": skills, "experience": [], "education": [],
+                "projects": projects, "achievements": [], "summary": "", "years_of_experience": 0}
     if name == "_GeneratedBlueprint":
         raise ValueError("mock: use template")
     return {}

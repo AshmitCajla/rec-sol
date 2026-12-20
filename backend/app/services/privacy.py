@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.models import (
     Candidate, Conversation, Message, Evaluation, EvaluationEvidence, RecruiterReview, ProctoringViolation,
+    ResumeUpload, EmailMessage,
 )
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ class PurgeCounts:
     messages: int = 0
     evidence_rows: int = 0
     proctoring_events: int = 0
+    upload_files: int = 0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -54,6 +56,11 @@ async def erase_candidate(db: AsyncSession, candidate: Candidate) -> dict:
     reviews = (await db.execute(
         update(RecruiterReview).where(RecruiterReview.evaluation_id.in_(eval_ids)).values(feedback=ERASED_TEXT)
     )).rowcount or 0
+    await db.execute(update(ResumeUpload).where(ResumeUpload.candidate_id == candidate.id)
+                     .values(file_bytes=None, filename="[erased]"))
+    await db.execute(update(EmailMessage).where(EmailMessage.candidate_id == candidate.id)
+                     .values(to_email="[erased]", subject="[erased]", body_text="[erased]", secret_link=None))
+    candidate.resume_profile = {}
     candidate.name = ERASED_NAME
     candidate.email = None
     candidate.resume_text = None
@@ -78,7 +85,7 @@ async def purge_expired(db: AsyncSession, now: datetime | None = None, dry_run: 
         counts.resumes = len(ids)
         if ids and not dry_run:
             await db.execute(update(Candidate).where(Candidate.id.in_(ids))
-                             .values(resume_text=None, resume_skills=[], resume_experience=[]))
+                             .values(resume_text=None, resume_skills=[], resume_experience=[], resume_profile={}))
 
     if s.retention_transcript_days > 0:
         cutoff = now - timedelta(days=s.retention_transcript_days)
@@ -92,6 +99,14 @@ async def purge_expired(db: AsyncSession, now: datetime | None = None, dry_run: 
             counts.transcripts = len(with_messages)
             if not dry_run:
                 counts.messages, counts.evidence_rows = await _scrub_transcripts(db, list(ids))
+
+    # Files are deleted right after parsing; only failed uploads keep bytes (for retry), at most 7 days.
+    stale = (await db.execute(select(ResumeUpload.id).where(
+        ResumeUpload.file_bytes.is_not(None), ResumeUpload.status == "failed",
+        ResumeUpload.updated_at < now - timedelta(days=7)))).scalars().all()
+    counts.upload_files = len(stale)
+    if stale and not dry_run:
+        await db.execute(update(ResumeUpload).where(ResumeUpload.id.in_(stale)).values(file_bytes=None))
 
     if s.retention_proctoring_days > 0:
         cutoff = now - timedelta(days=s.retention_proctoring_days)

@@ -12,6 +12,7 @@ from app.database import async_session
 from app.models import Candidate, Conversation, Interview
 from app.services.ai_interviewer import interview_engine, InterviewError, TurnResult
 from app.services.eval_queue import enqueue_evaluation
+from app.services.email_service import notify_completion
 from app.services.llm_service import ProviderBusy, LLMUnavailable
 from app.services.sessions import sessions, LockBusy
 from app.services.stt_service import stt_service, STTUnavailable
@@ -41,6 +42,15 @@ async def _send_turn(ws: WebSocket, result: TurnResult, turn_id: str | None = No
     })
     if result.completed:
         await ws.send_json({"type": "interview_complete"})
+
+
+async def _on_completed(cid: uuid.UUID) -> None:
+    await enqueue_evaluation(cid)
+    try:
+        await notify_completion(cid)
+    except Exception:
+        # A notification problem must never affect the candidate's interview; it is logged for operators.
+        logger.exception("Completion notice for %s could not be queued", cid)
 
 
 @router.websocket("/ws/interview/{candidate_id}")
@@ -167,13 +177,13 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                         result = await interview_engine.answer(cid, text, turn_id)
                     await _send_turn(websocket, result, str(turn_id))
                     if result.completed and not result.replayed:
-                        await enqueue_evaluation(cid)
+                        await _on_completed(cid)
 
                 elif msg_type == "end_interview":
                     async with sessions.candidate_lock(cid):
                         result = await interview_engine.end(cid)
                     await _send_turn(websocket, result)
-                    await enqueue_evaluation(cid)
+                    await _on_completed(cid)
 
             except ProviderBusy:
                 await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "for": msg_type, "retry_after": 3,
