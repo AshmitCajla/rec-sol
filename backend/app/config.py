@@ -45,9 +45,21 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_model: str = "google/gemma-4-31b-it:free"
 
+    # Gnani (Vachana) speech APIs, per https://docs.gnani.ai (auth header X-API-Key-ID).
     gnani_api_key: str = ""
-    gnani_stt_url: str = "https://asr.gnani.ai/v1/asr"
-    gnani_tts_url: str = "https://tts.gnani.ai/v1/tts"
+    gnani_base_url: str = "https://api.vachana.ai"
+    gnani_stt_model: str = "prisma-v3.0"
+    gnani_stt_language: str = "en-IN"
+    gnani_stt_format: str = "transcribe"
+    gnani_tts_model: str = "timbre-v3.0"
+    gnani_tts_voice: str = "Sunaina"  # documented as recommended for en-IN on timbre-v3.0
+    gnani_tts_language: str = "en-IN"
+    gnani_tts_sample_rate: int = 24000
+    # The docs show 429 "Only 1 active request is allowed at a time"; the real limit depends on the plan.
+    gnani_stt_concurrency: int = 1
+    gnani_tts_concurrency: int = 1
+    gnani_timeout_seconds: float = 30
+    gnani_queue_timeout_seconds: float = 20
 
     max_ws_sessions: int = 20000  # global when Redis is configured, otherwise per process
     resume_parse_concurrency: int = 4

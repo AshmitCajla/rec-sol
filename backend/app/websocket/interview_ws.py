@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import binascii
 import json
+import time
 import logging
 import uuid
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
@@ -14,9 +16,10 @@ from app.services.ai_interviewer import interview_engine, InterviewError, TurnRe
 from app.services.conversation_state import InvalidStateTransition
 from app.services.eval_queue import enqueue_evaluation
 from app.services.email_service import notify_completion
-from app.services.llm_service import ProviderBusy, LLMUnavailable
+from app.services.llm_service import ProviderBusy, LLMUnavailable, llm_timings
+from app.services.voice_metrics import record_turn
 from app.services.sessions import sessions, LockBusy
-from app.services.stt_service import stt_service, STTUnavailable
+from app.services.stt_service import stt_service, STTUnavailable, AudioRejected
 from app.services.tts_service import tts_service
 
 logger = logging.getLogger(__name__)
@@ -34,8 +37,15 @@ def required_signals(mode: str, accommodated: bool) -> set[str]:
     return {"camera", "screen"} if mode == "strict" else {"camera"}
 
 
-async def _send_turn(ws: WebSocket, result: TurnResult, turn_id: str | None = None) -> None:
+def _ms(since: float) -> int:
+    return int((time.monotonic() - since) * 1000)
+
+
+async def _send_turn(ws: WebSocket, result: TurnResult, turn_id: str | None = None) -> int | None:
+    """Returns the TTS time in ms, or None when the browser will speak the turn itself."""
+    started = time.monotonic()
     audio = await tts_service.synthesize(result.text)
+    tts_ms = _ms(started) if audio else None
     await ws.send_json({
         "type": "interviewer_message", "text": result.text, "state": result.state, "kind": result.kind,
         "competency": result.competency, "turn_id": turn_id, "replayed": result.replayed,
@@ -43,6 +53,7 @@ async def _send_turn(ws: WebSocket, result: TurnResult, turn_id: str | None = No
     })
     if result.completed:
         await ws.send_json({"type": "interview_complete"})
+    return tts_ms
 
 
 async def _on_completed(cid: uuid.UUID) -> None:
@@ -158,18 +169,39 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                     except ValueError:
                         await websocket.send_json({"type": "error", "code": "bad_turn", "message": "turn_id must be a UUID"})
                         continue
+                    received = time.monotonic()
                     text = (data.get("text") or "").strip()[:MAX_TEXT_CHARS]
                     audio_b64 = data.get("audio")
+                    stt, stt_ms = None, None
                     if audio_b64 and not text:
                         if len(audio_b64) > MAX_AUDIO_B64:
                             await websocket.send_json({"type": "error", "code": "audio_too_large", "turn_id": str(turn_id),
-                                                       "message": "Recording is too long."})
+                                                       "message": "Recording is too long.", "fallback": "text"})
                             continue
+                        await websocket.send_json({"type": "status", "phase": "transcribing", "turn_id": str(turn_id)})
+                        stt_started = time.monotonic()
                         try:
-                            text = await stt_service.transcribe(base64.b64decode(audio_b64), data.get("mime", "audio/webm"))
+                            try:
+                                audio = base64.b64decode(audio_b64, validate=True)
+                            except (binascii.Error, ValueError):
+                                raise AudioRejected("The recording could not be read. Please try again or answer in text.")
+                            stt = await stt_service.transcribe(audio, data.get("mime", ""))
                         except STTUnavailable as e:
-                            await websocket.send_json({"type": "error", "code": "stt_unavailable", "turn_id": str(turn_id),
-                                                       "message": str(e)})
+                            # Never turned into an answer: the candidate is told, and offered text input.
+                            await record_turn(cid, turn_id, mode="voice", stt_ms=_ms(stt_started), llm_ms=0,
+                                              total_ms=_ms(received), outcome=e.code)
+                            await websocket.send_json({"type": "error", "code": e.code, "turn_id": str(turn_id),
+                                                       "message": str(e), "fallback": "text"})
+                            continue
+                        stt_ms = _ms(stt_started)
+                        text = stt.text[:MAX_TEXT_CHARS]
+                        if not text:
+                            await record_turn(cid, turn_id, mode="voice", stt_ms=stt_ms, llm_ms=0, total_ms=_ms(received),
+                                              audio_seconds=stt.audio_seconds, stt_chunks=stt.chunks,
+                                              outcome="empty_transcript")
+                            await websocket.send_json({"type": "error", "code": "empty_answer", "turn_id": str(turn_id),
+                                                       "message": "We couldn't hear an answer in that recording. "
+                                                                  "Please try again or type your answer."})
                             continue
                         await websocket.send_json({"type": "transcription", "text": text, "turn_id": str(turn_id)})
                     if not text:
@@ -178,11 +210,22 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                         continue
 
                     await websocket.send_json({"type": "processing", "turn_id": str(turn_id)})
-                    async with sessions.candidate_lock(cid):
-                        result = await interview_engine.answer(cid, text, turn_id)
-                    await _send_turn(websocket, result, str(turn_id))
+                    timings: list[float] = []
+                    token = llm_timings.set(timings)
+                    try:
+                        async with sessions.candidate_lock(cid):
+                            result = await interview_engine.answer(cid, text, turn_id)
+                    finally:
+                        llm_timings.reset(token)
+                    tts_ms = await _send_turn(websocket, result, str(turn_id))
+                    total_ms = _ms(received)
                     if result.completed and not result.replayed:
                         await _on_completed(cid)
+                    if not result.replayed:
+                        await record_turn(cid, turn_id, mode="voice" if stt else "text", stt_ms=stt_ms,
+                                          llm_ms=int(sum(timings) * 1000), tts_ms=tts_ms, total_ms=total_ms,
+                                          audio_seconds=stt.audio_seconds if stt else None,
+                                          stt_chunks=stt.chunks if stt else None)
 
                 elif msg_type == "end_interview":
                     async with sessions.candidate_lock(cid):

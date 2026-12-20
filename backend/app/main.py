@@ -107,6 +107,9 @@ async def metrics(request: Request):
     from app.services.llm_service import llm_gateway
     from app.services.eval_queue import queue_depth
     from app.services import jobs
+    from app.services import voice_metrics
+    from app.services.stt_service import stt_service
+    from app.services.tts_service import tts_service
     pool = engine.pool
     return {
         "connected_sessions": await sessions.count(),
@@ -116,4 +119,7 @@ async def metrics(request: Request):
         "resume_queue_depth": await jobs.depth("resume"),
         "email_queue_depth": await jobs.depth("email"),
         "db_pool": {"size": pool.size(), "checked_out": pool.checkedout(), "overflow": pool.overflow()},
+        "stt_slots_in_use": await stt_service.limiter.in_use(),
+        "tts_slots_in_use": await tts_service.limiter.in_use(),
+        "turn_latency_ms_24h": await voice_metrics.summary(24),
     }

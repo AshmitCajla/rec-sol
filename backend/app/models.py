@@ -408,3 +408,21 @@ class EmailMessage(Base):
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     sent_at = Column(DateTime(timezone=True))
+
+
+class TurnMetric(Base):
+    """Latency of one candidate turn, split by component. No transcript text is stored here."""
+    __tablename__ = "turn_metrics"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
+    turn_id = Column(UUID(as_uuid=True), nullable=False)
+    mode = Column(String(10), nullable=False)  # voice | text
+    stt_ms = Column(Integer)  # null for text answers
+    llm_ms = Column(Integer, nullable=False)
+    tts_ms = Column(Integer)  # null when the browser speaks the turn
+    total_ms = Column(Integer, nullable=False)  # answer received -> reply sent
+    audio_seconds = Column(Float)
+    stt_chunks = Column(Integer)
+    outcome = Column(String(30), nullable=False, default="ok")  # ok | stt_failed | empty_transcript
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

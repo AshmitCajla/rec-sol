@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -16,6 +17,10 @@ __all__ = ["llm_gateway", "LLMResponse", "ProviderBusy", "LLMUnavailable"]
 
 class LLMUnavailable(Exception):
     pass
+
+
+# Set to a list by a caller that wants the time spent in LLM calls (e.g. per interview turn).
+llm_timings: contextvars.ContextVar[list | None] = contextvars.ContextVar("llm_timings", default=None)
 
 
 class LLMResponse:
@@ -78,6 +83,15 @@ class LLMGateway:
     async def call(self, messages: list[dict], temperature: float = 0.7,
                    _schema: type[BaseModel] | None = None) -> LLMResponse:
         """Raises ProviderBusy when global capacity is exhausted, LLMUnavailable when every provider fails."""
+        started = time.monotonic()
+        try:
+            return await self._call(messages, temperature, _schema)
+        finally:
+            timings = llm_timings.get()
+            if timings is not None:
+                timings.append(time.monotonic() - started)
+
+    async def _call(self, messages: list[dict], temperature: float, _schema: type[BaseModel] | None) -> LLMResponse:
         async with self.limiter.slot(self.settings.llm_queue_timeout_seconds):
             if self.settings.llm_provider == "mock":
                 return await self._call_mock(messages, _schema)
