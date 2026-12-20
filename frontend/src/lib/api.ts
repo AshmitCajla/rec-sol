@@ -55,6 +55,16 @@ async function tryRefresh(): Promise<string | null> {
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return (await authedFetch(path, options)).json();
+}
+
+async function requestPage<T>(path: string, options: RequestOptions = {}): Promise<{ items: T[]; total: number }> {
+  const res = await authedFetch(path, options);
+  const items = (await res.json()) as T[];
+  return { items, total: Number(res.headers.get("x-total-count") ?? items.length) };
+}
+
+async function authedFetch(path: string, options: RequestOptions = {}): Promise<Response> {
   const usesRecruiterAuth = options.token === undefined;
   const token = usesRecruiterAuth ? recruiterToken() : (options.token ?? null);
   let res = await send(path, options, token);
@@ -72,7 +82,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     res = await send(path, options, fresh);
   }
   if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
-  return res.json();
+  return res;
 }
 
 // Candidate session tokens live in sessionStorage, scoped to one tab and one candidate.
@@ -93,9 +103,61 @@ export interface Question {
   evaluation_rubric: string;
   allowed_followups: string[];
   max_time_seconds: number;
+  weight?: number;
+  expected_answer?: string;
 }
 
-export interface Interview {
+export type BlueprintStatus = "draft" | "approved" | "active" | "completed";
+export type Stage = "needs_review" | "reviewed" | "invited" | "scheduled" | "in_progress" | "completed" | "evaluated"
+  | "advanced" | "hold" | "rejected";
+export const STAGES: { value: Stage; label: string }[] = [
+  { value: "needs_review", label: "Needs review" }, { value: "reviewed", label: "Reviewed" },
+  { value: "invited", label: "Invited" }, { value: "scheduled", label: "Scheduled" },
+  { value: "in_progress", label: "In progress" }, { value: "completed", label: "Completed" },
+  { value: "evaluated", label: "Evaluated" }, { value: "advanced", label: "Advanced" },
+  { value: "hold", label: "On hold" }, { value: "rejected", label: "Rejected" },
+];
+
+export interface JobFields {
+  description?: string | null;
+  seniority?: string | null;
+  required_skills?: string[];
+  optional_skills?: string[];
+  min_years_experience?: number | null;
+  difficulty?: "easy" | "medium" | "hard";
+  assessment_expectations?: string | null;
+}
+
+export interface FieldTrace { value: unknown; confidence: "high" | "medium" | "low" | "missing"; source: string | null }
+export interface ResumeProfile {
+  fields?: Record<string, FieldTrace>;
+  skills?: Array<FieldTrace & { value: string }>;
+  experience?: Array<Record<string, unknown>>;
+  education?: Array<Record<string, unknown>>;
+  projects?: Array<{ name: string; description: string; technologies: string[]; contribution: string; source: string | null; confidence: string }>;
+  achievements?: string[];
+  flags?: string[];
+  ai_parsed?: boolean;
+}
+export interface UploadItem {
+  id: string; filename: string; file_type: string; status: "queued" | "processing" | "parsed" | "duplicate" | "failed";
+  attempts: number; error: string | null; ocr_used: boolean; ai_parsed: boolean | null; candidate_id: string | null;
+  retryable: boolean;
+}
+export interface BatchProgress {
+  id: string; name: string; total: number; done: number; finished: boolean;
+  counts: Record<string, number>; uploads: UploadItem[];
+}
+export interface EmailRecord {
+  id: string; kind: string; to: string; status: "queued" | "sending" | "accepted" | "captured" | "failed";
+  attempts: number; error: string | null; backend: string | null; created_at: string | null; sent_at: string | null;
+}
+export interface InviteResult {
+  candidate_id: string; invite_link: string; expires_at: string; stage: Stage; email_id: string | null;
+  email_status: string | null;
+}
+
+export interface Interview extends JobFields {
   id: string;
   title: string;
   role: string;
@@ -108,7 +170,11 @@ export interface Interview {
   candidate_count: number;
   completed_count: number;
   created_at: string;
-  blueprint_status: "draft" | "approved";
+  blueprint_status: BlueprintStatus;
+  blueprint_has_draft_changes: boolean;
+  current_blueprint_version: number | null;
+  competency_descriptions: Record<string, string>;
+  required_coverage: number;
   blueprint_approved_at: string | null;
   proctoring_mode: "strict" | "standard" | "off";
   max_uses: number;
@@ -130,6 +196,11 @@ export interface Candidate {
   completed_at: string | null;
   invite_expires_at?: string | null;
   erased_at?: string | null;
+  stage: Stage;
+  invited_at?: string | null;
+  scheduled_for?: string | null;
+  blueprint_version_id?: string | null;
+  resume_profile?: ResumeProfile;
 }
 
 export interface Evidence {
@@ -187,23 +258,57 @@ export const api = {
     request<{ access_token: string; refresh_token: string }>("/api/auth/login", { method: "POST", body: data, token: null }),
   me: () => request<{ id: string; email: string; name: string; org_id: string; role: string }>("/api/auth/me"),
 
-  createInterview: (data: {
+  createInterview: (data: JobFields & {
     title: string; role: string; company?: string; criteria?: string[]; time_budget_minutes?: number;
     competency_weights?: { competency: string; weight: number }[]; proctoring_mode?: string;
   }) => request<Interview>("/api/interviews", { method: "POST", body: data }),
   listInterviews: () => request<Interview[]>("/api/interviews"),
   getInterview: (id: string) => request<Interview>(`/api/interviews/${id}`),
-  updateInterview: (id: string, data: Partial<{
+  updateInterview: (id: string, data: Partial<JobFields & {
+    title: string; role: string; company: string;
     question_bank: Question[]; competency_weights: { competency: string; weight: number }[];
+    competency_descriptions: Record<string, string>; required_coverage: number;
     proctoring_mode: string; time_budget_minutes: number;
   }>) => request<Interview>(`/api/interviews/${id}`, { method: "PATCH", body: data }),
   validateBlueprint: (id: string) => request<{ valid: boolean; errors: string[] }>(`/api/interviews/${id}/blueprint/validation`),
   generateBlueprint: (id: string) => request<Interview>(`/api/interviews/${id}/blueprint/generate`, { method: "POST" }),
   approveBlueprint: (id: string) => request<Interview>(`/api/interviews/${id}/blueprint/approve`, { method: "POST" }),
+  blueprintPreview: (id: string) => request<{
+    questions: Array<{ index: number; question: string; competency: string; difficulty: number; max_time_seconds: number; weight: number }>;
+    competencies: Record<string, { weight: number; description: string; questions: number; seconds: number }>;
+    estimated_minutes: number; time_budget_minutes: number; required_coverage: number;
+    max_followups_per_question: number; warnings: string[]; errors: string[];
+  }>(`/api/interviews/${id}/blueprint/preview`),
+  blueprintVersions: (id: string) => request<Array<{
+    id: string; version: number; rubric_version: string; approved_at: string | null; questions: number;
+    candidates: number; current: boolean;
+  }>>(`/api/interviews/${id}/blueprint/versions`),
+  completeAssessment: (id: string) => request<Interview>(`/api/interviews/${id}/blueprint/complete`, { method: "POST" }),
   regenerateLink: (id: string) => request<{ share_link: string }>(`/api/interviews/${id}/regenerate-link`, { method: "POST" }),
 
   listCandidates: (interviewId: string, batchId?: string) =>
     request<Candidate[]>(`/api/interviews/${interviewId}/candidates${batchId ? `?batch_id=${batchId}` : ""}`),
+  searchCandidates: (interviewId: string, f: { batchId?: string; stage?: string; q?: string; limit?: number; offset?: number }) => {
+    const p = new URLSearchParams();
+    if (f.batchId) p.set("batch_id", f.batchId);
+    if (f.stage) p.set("stage", f.stage);
+    if (f.q) p.set("q", f.q);
+    p.set("limit", String(f.limit ?? 25));
+    p.set("offset", String(f.offset ?? 0));
+    return requestPage<Candidate>(`/api/interviews/${interviewId}/candidates?${p}`);
+  },
+  batchProgress: (batchId: string) => request<BatchProgress>(`/api/batches/${batchId}`),
+  retryUpload: (uploadId: string) => request<UploadItem>(`/api/resume-uploads/${uploadId}/retry`, { method: "POST" }),
+  resumePreview: (candidateId: string) => request<{
+    text: string | null; profile: ResumeProfile; verified: boolean;
+    file: { filename: string; file_type: string; ocr_used: boolean } | null;
+  }>(`/api/candidates/${candidateId}/resume`),
+  inviteCandidate: (candidateId: string, data: { send_email?: boolean; scheduled_for?: string | null; reminder?: boolean }) =>
+    request<InviteResult>(`/api/candidates/${candidateId}/invitations`, { method: "POST", body: data }),
+  bulkInvite: (interviewId: string, candidateIds: string[], scheduledFor?: string | null) =>
+    request<{ queued: number; skipped: number; results: Array<{ candidate_id: string; name?: string; status: string; reason?: string }> }>(
+      `/api/interviews/${interviewId}/invitations`, { method: "POST", body: { candidate_ids: candidateIds, scheduled_for: scheduledFor || null } }),
+  candidateEmails: (candidateId: string) => request<EmailRecord[]>(`/api/candidates/${candidateId}/emails`),
   listBatches: (interviewId: string) =>
     request<Array<{ id: string; name: string; source: string; created_at: string; candidate_count: number }>>(
       `/api/interviews/${interviewId}/batches`),
@@ -223,11 +328,7 @@ export const api = {
     files.forEach((f) => form.append("files", f));
     return request<{
       batch_id: string; uploaded: number;
-      results: Array<{
-        filename: string; status: "success" | "error" | "duplicate"; error?: string; candidate_id?: string;
-        name?: string; email?: string; skills?: string[]; experience_years?: number; invite_link?: string;
-        ai_parsed?: boolean;
-      }>;
+      results: Array<{ filename: string; status: "queued" | "error"; error?: string; upload_id?: string; file_type?: string }>;
     }>(`/api/interviews/${interviewId}/candidates/bulk`, { method: "POST", body: form });
   },
 

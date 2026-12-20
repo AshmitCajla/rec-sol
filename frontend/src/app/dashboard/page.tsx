@@ -140,9 +140,19 @@ export default function DashboardPage() {
                       >
                         {interview.status}
                       </span>
-                      {interview.blueprint_status !== "approved" && (
+                      {interview.blueprint_status === "draft" && (
                         <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-500/10 text-amber-500">
                           blueprint needs approval
+                        </span>
+                      )}
+                      {interview.blueprint_status === "completed" && (
+                        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-muted text-muted-foreground">
+                          closed to new candidates
+                        </span>
+                      )}
+                      {interview.blueprint_has_draft_changes && (
+                        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-500/10 text-amber-500">
+                          unpublished blueprint changes
                         </span>
                       )}
                     </div>

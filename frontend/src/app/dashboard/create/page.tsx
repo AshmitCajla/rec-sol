@@ -52,12 +52,22 @@ const TEMPLATES: Record<string, { role: string; criteria: string[]; weights: { c
   },
 };
 
+const field = "flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const splitList = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
+
 export default function CreateInterviewPage() {
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [role, setRole] = useState("");
   const [company, setCompany] = useState("");
   const [criteria, setCriteria] = useState("");
+  const [description, setDescription] = useState("");
+  const [seniority, setSeniority] = useState("");
+  const [requiredSkills, setRequiredSkills] = useState("");
+  const [optionalSkills, setOptionalSkills] = useState("");
+  const [years, setYears] = useState("");
+  const [difficulty, setDifficulty] = useState<"easy" | "medium" | "hard">("medium");
+  const [expectations, setExpectations] = useState("");
   const [timeBudget, setTimeBudget] = useState(30);
   const [proctoringMode, setProctoringMode] = useState<"strict" | "standard" | "off">("standard");
   const [weights, setWeights] = useState<{ competency: string; weight: number }[] | null>(null);
@@ -83,6 +93,13 @@ export default function CreateInterviewPage() {
         criteria: criteria.split(",").map((c) => c.trim()).filter(Boolean),
         time_budget_minutes: timeBudget,
         proctoring_mode: proctoringMode,
+        description: description.trim() || null,
+        seniority: seniority || null,
+        required_skills: splitList(requiredSkills),
+        optional_skills: splitList(optionalSkills),
+        min_years_experience: years === "" ? null : Number(years),
+        difficulty,
+        assessment_expectations: expectations.trim() || null,
         ...(weights ? { competency_weights: weights } : {}),
       });
       if (result.share_link) sessionStorage.setItem(`share_link:${result.id}`, result.share_link);
@@ -165,6 +182,49 @@ export default function CreateInterviewPage() {
                 placeholder="Acme Corp"
               />
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor="jd" className="text-sm font-medium">Job description</label>
+            <textarea id="jd" value={description} onChange={(e) => setDescription(e.target.value)} rows={4} className={field}
+              placeholder="Paste the job description. It guides the questions the AI drafts for you to review." />
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+            <div className="space-y-2">
+              <label htmlFor="sen" className="text-sm font-medium">Seniority</label>
+              <select id="sen" value={seniority} onChange={(e) => setSeniority(e.target.value)} className={`${field} h-10`}>
+                <option value="">Not specified</option>
+                {["intern", "junior", "mid", "senior", "staff", "principal"].map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="yrs" className="text-sm font-medium">Min. years experience</label>
+              <input id="yrs" type="number" min={0} max={50} value={years} onChange={(e) => setYears(e.target.value)} className={`${field} h-10`} />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="diff" className="text-sm font-medium">Difficulty</label>
+              <select id="diff" value={difficulty} onChange={(e) => setDifficulty(e.target.value as "easy" | "medium" | "hard")} className={`${field} h-10`}>
+                <option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label htmlFor="req" className="text-sm font-medium">Required skills</label>
+              <input id="req" value={requiredSkills} onChange={(e) => setRequiredSkills(e.target.value)} className={`${field} h-10`} placeholder="Comma-separated: Python, PostgreSQL" />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="opt" className="text-sm font-medium">Nice-to-have skills</label>
+              <input id="opt" value={optionalSkills} onChange={(e) => setOptionalSkills(e.target.value)} className={`${field} h-10`} placeholder="Kafka, Kubernetes" />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor="exp" className="text-sm font-medium">What a strong candidate should demonstrate</label>
+            <textarea id="exp" value={expectations} onChange={(e) => setExpectations(e.target.value)} rows={2} className={field}
+              placeholder="e.g. Can reason about trade-offs in data modelling and explain how they'd debug a slow query." />
           </div>
 
           <div className="space-y-2">
