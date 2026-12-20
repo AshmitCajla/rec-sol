@@ -55,6 +55,8 @@ function pcm16ToBuffer(ctx: AudioContext, bytes: Uint8Array, rate: number): Audi
   return buf;
 }
 
+const TERMINAL_PHASES: Phase[] = ["completed", "withdrawn", "declined"];
+
 export function useVoiceInterview(candidateId: string, token: string | null) {
   const [connection, setConnection] = useState<Connection>("idle");
   const [phase, setPhase] = useState<Phase>("waiting");
@@ -99,6 +101,9 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
   const utteranceRef = useRef<{ id: string; frames: Int16Array[] } | null>(null);
 
   const setPhaseBoth = useCallback((p: Phase) => {
+    // Once the interview has ended, a late message (for example the transcript of words the candidate was still
+    // saying when the closing line arrived) must never move the screen back to "thinking" or "your turn".
+    if (finishedRef.current && !TERMINAL_PHASES.includes(p)) return;
     phaseRef.current = p;
     setPhase(p);
   }, []);
