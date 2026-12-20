@@ -1,17 +1,34 @@
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
+WEAK_SECRETS = {"", "change-me-in-production", "your-secret-key-change-in-production", "secret"}
+
 
 class Settings(BaseSettings):
     app_name: str = "Rec-sol"
+    environment: str = "development"  # development | test | production
     debug: bool = False
 
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/recsol"
+    # Per-process budget. Total = instances * workers * (pool + overflow) must stay below
+    # Postgres max_connections (or PgBouncer's pool), see docs/DEPLOYMENT.md.
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
+    db_disable_prepared_statements: bool = False  # required behind PgBouncer transaction pooling
+
+    redis_url: str = ""  # empty = single-process fallbacks (development only)
 
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
+    candidate_token_hours: int = 24
+
+    llm_provider: str = "live"  # live | mock (mock is refused in production)
+    llm_mock_latency_ms: int = 0
+    llm_max_concurrency: int = 20  # global across instances when Redis is configured
+    llm_queue_timeout_seconds: float = 20.0
+    llm_request_timeout_seconds: float = 30.0
 
     groq_api_key: str = ""
     groq_model: str = "qwen/qwen3.8-27b"
@@ -23,9 +40,26 @@ class Settings(BaseSettings):
     gnani_stt_url: str = "https://asr.gnani.ai/v1/asr"
     gnani_tts_url: str = "https://tts.gnani.ai/v1/tts"
 
+    max_ws_sessions: int = 20000  # global when Redis is configured, otherwise per process
+    resume_parse_concurrency: int = 4
+    trust_proxy_headers: bool = False
+
     cors_origins: list[str] = ["http://localhost:3000"]
 
     model_config = {"env_file": ".env", "extra": "ignore"}
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+    def validate_runtime(self) -> None:
+        if self.environment != "development" and self.environment != "test":
+            if self.jwt_secret_key in WEAK_SECRETS or len(self.jwt_secret_key) < 32:
+                raise RuntimeError("JWT_SECRET_KEY is missing or weak; set a random value of 32+ characters")
+            if self.llm_provider == "mock":
+                raise RuntimeError("LLM_PROVIDER=mock is not allowed outside development/test")
+            if not self.redis_url:
+                raise RuntimeError("REDIS_URL is required outside development/test")
 
 
 @lru_cache

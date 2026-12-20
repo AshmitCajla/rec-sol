@@ -1,313 +1,343 @@
-import uuid
+import asyncio
 import secrets
+import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from app.auth import (
+    get_current_user, get_current_candidate, get_org_candidate, get_org_interview,
+    create_candidate_token, hash_token, audit,
+)
+from app.config import get_settings
 from app.database import get_db
 from app.models import (
-    Interview, Candidate, Conversation, Message, User,
-    CandidateStatus, ConversationState, ProctoringViolation,
+    Interview, Candidate, CandidateBatch, Conversation, Message, User,
+    CandidateStatus, ConversationState, InterviewStatus, ProctoringViolation,
 )
-from pydantic import BaseModel
-from app.schemas import CandidateCreate, CandidateOut, ConversationOut, MessageOut
-from app.auth import get_current_user, hash_token
-from app.services.resume_service import parse_resume, extract_text_from_pdf
-
-
-class ViolationCreate(BaseModel):
-    type: str
-    timestamp: str | None = None
-    details: str | None = None
+from app.ratelimit import rate_limit, hit
+from app.schemas import CandidateCreate, CandidateOut, CandidateProfileUpdate, MessageOut
+from app.services.resume_service import extract_text_from_pdf, parse_resume_text, ResumeError
 
 router = APIRouter(prefix="/api", tags=["candidates"])
 
+VIOLATION_TYPES = {
+    "tab_hidden", "window_blur", "camera_off", "screen_share_stopped", "copy_attempt", "paste_attempt",
+    "right_click", "dev_tools", "fullscreen_exit", "screen_surface_unverified",
+}
+VIOLATION_DEDUPE_SECONDS = 5
+MAX_BULK_FILES = 50
 
-@router.post("/interviews/{interview_id}/candidates", response_model=CandidateOut)
-async def register_candidate(
-    interview_id: uuid.UUID,
-    body: CandidateCreate,
-    db: AsyncSession = Depends(get_db),
-):
-    result = await db.execute(select(Interview).where(Interview.id == interview_id))
-    interview = result.scalar_one_or_none()
-    if not interview:
-        raise HTTPException(404, "Interview not found")
-    if interview.status.value != "active":
+
+class ViolationCreate(BaseModel):
+    type: str = Field(max_length=50)
+    details: str | None = Field(default=None, max_length=500)
+
+
+def _interview_open(interview: Interview) -> None:
+    if interview.status != InterviewStatus.ACTIVE:
         raise HTTPException(400, "Interview is not active")
     if interview.expires_at and interview.expires_at < datetime.now(timezone.utc):
         raise HTTPException(400, "Interview link has expired")
+    if interview.blueprint_status != "approved":
+        raise HTTPException(400, "Interview is not open yet: the assessment blueprint has not been approved")
 
-    access_token = secrets.token_urlsafe(32)
-    candidate = Candidate(
-        interview_id=interview_id,
-        name=body.name,
-        email=body.email,
-        access_token_hash=hash_token(access_token),
-    )
-    db.add(candidate)
-    await db.flush()
 
-    conversation = Conversation(candidate_id=candidate.id)
-    db.add(conversation)
-    await db.flush()
-
+def _public_interview(interview: Interview) -> dict:
     return {
-        **CandidateOut.model_validate(candidate).model_dump(),
-        "access_token": access_token,
+        "id": str(interview.id), "title": interview.title, "role": interview.role,
+        "company": interview.company, "time_budget_minutes": interview.time_budget_minutes,
+        "proctoring_mode": interview.proctoring_mode,
     }
 
 
-@router.post("/candidates/{candidate_id}/consent")
-async def give_consent(candidate_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
-    candidate = result.scalar_one_or_none()
-    if not candidate:
-        raise HTTPException(404, "Candidate not found")
-    candidate.consent_given_at = datetime.now(timezone.utc)
+async def _new_candidate(db: AsyncSession, interview_id, name: str, email: str, **extra) -> tuple[Candidate, str]:
+    invite_token = secrets.token_urlsafe(32)
+    candidate = Candidate(interview_id=interview_id, name=name, email=email or None,
+                          invite_token_hash=hash_token(invite_token), **extra)
+    db.add(candidate)
+    await db.flush()
+    db.add(Conversation(candidate_id=candidate.id))
+    await db.flush()
+    return candidate, invite_token
 
-    conv_result = await db.execute(
-        select(Conversation).where(Conversation.candidate_id == candidate_id)
-    )
-    conv = conv_result.scalar_one_or_none()
-    if conv:
+
+# ---------- Candidate-facing (public link / invite / candidate session token) ----------
+
+@router.get("/interviews/by-token/{share_token}", dependencies=[Depends(rate_limit("share_lookup", 30))])
+async def get_interview_by_token(share_token: str, db: AsyncSession = Depends(get_db)):
+    interview = (await db.execute(
+        select(Interview).where(Interview.share_token_hash == hash_token(share_token))
+    )).scalar_one_or_none()
+    if not interview:
+        raise HTTPException(404, "Interview not found")
+    _interview_open(interview)
+    return _public_interview(interview)
+
+
+@router.post("/interviews/by-token/{share_token}/candidates",
+             dependencies=[Depends(rate_limit("share_register", 10))])
+async def register_via_share_link(share_token: str, body: CandidateCreate, db: AsyncSession = Depends(get_db)):
+    interview = (await db.execute(
+        select(Interview).where(Interview.share_token_hash == hash_token(share_token))
+    )).scalar_one_or_none()
+    if not interview:
+        raise HTTPException(404, "Interview not found")
+    _interview_open(interview)
+
+    claimed = (await db.execute(
+        update(Interview)
+        .where(Interview.id == interview.id,
+               (Interview.max_uses == 0) | (Interview.uses_count < Interview.max_uses))
+        .values(uses_count=Interview.uses_count + 1)
+        .returning(Interview.id)
+    )).scalar_one_or_none()
+    if claimed is None:
+        raise HTTPException(400, "This interview link has reached its maximum number of candidates")
+
+    candidate, _ = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip())
+    return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate.id),
+            "candidate_name": candidate.name, **_public_interview(interview)}
+
+
+async def _candidate_by_invite(db: AsyncSession, invite_token: str) -> tuple[Candidate, Interview]:
+    row = (await db.execute(
+        select(Candidate, Interview).join(Interview, Interview.id == Candidate.interview_id)
+        .where(Candidate.invite_token_hash == hash_token(invite_token))
+    )).first()
+    if not row:
+        raise HTTPException(404, "Invite not found")
+    candidate, interview = row
+    if candidate.status in (CandidateStatus.COMPLETED, CandidateStatus.EXPIRED):
+        raise HTTPException(400, "This interview has already been completed")
+    if interview.status != InterviewStatus.ACTIVE:
+        raise HTTPException(400, "Interview is not active")
+    if interview.expires_at and interview.expires_at < datetime.now(timezone.utc):
+        raise HTTPException(400, "Interview link has expired")
+    return candidate, interview
+
+
+@router.get("/candidates/by-invite/{invite_token}", dependencies=[Depends(rate_limit("invite_lookup", 30))])
+async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(get_db)):
+    candidate, interview = await _candidate_by_invite(db, invite_token)
+    return {
+        "candidate_name": candidate.name, "candidate_email": candidate.email or "",
+        "has_resume": bool(candidate.resume_text), "resuming": candidate.status == CandidateStatus.IN_PROGRESS,
+        **_public_interview(interview),
+    }
+
+
+@router.post("/candidates/by-invite/{invite_token}/session", dependencies=[Depends(rate_limit("invite_session", 20))])
+async def start_invite_session(invite_token: str, db: AsyncSession = Depends(get_db)):
+    candidate, interview = await _candidate_by_invite(db, invite_token)
+    return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate.id),
+            "candidate_name": candidate.name, "proctoring_accommodation": candidate.proctoring_accommodation,
+            **_public_interview(interview)}
+
+
+@router.post("/candidates/{candidate_id}/consent")
+async def give_consent(candidate: Candidate = Depends(get_current_candidate), db: AsyncSession = Depends(get_db)):
+    if candidate.consent_given_at is None:
+        candidate.consent_given_at = datetime.now(timezone.utc)
+    conv = (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate.id))).scalar_one()
+    if conv.state == ConversationState.CREATED:
         conv.state = ConversationState.CONSENT
     return {"status": "consent_recorded"}
 
 
+@router.post("/candidates/{candidate_id}/violations")
+async def log_violation(
+    body: ViolationCreate,
+    candidate: Candidate = Depends(get_current_candidate),
+    db: AsyncSession = Depends(get_db),
+):
+    if body.type not in VIOLATION_TYPES:
+        raise HTTPException(400, "Unknown event type")
+    if not await hit(f"violation:{candidate.id}", 60, 60):
+        raise HTTPException(429, "Too many events")
+    # Server-side dedupe: one event per type per window regardless of client behaviour.
+    if not await hit(f"violation_dedupe:{candidate.id}:{body.type}", 1, VIOLATION_DEDUPE_SECONDS):
+        return {"status": "deduplicated"}
+    db.add(ProctoringViolation(candidate_id=candidate.id, type=body.type, details=body.details))
+    return {"status": "logged"}
+
+
+@router.get("/candidates/{candidate_id}/conversation")
+async def get_own_conversation(candidate: Candidate = Depends(get_current_candidate), db: AsyncSession = Depends(get_db)):
+    conv = (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate.id))).scalar_one()
+    messages = (await db.execute(
+        select(Message).where(Message.conversation_id == conv.id).order_by(Message.sequence_number)
+    )).scalars().all()
+    return {
+        "state": conv.state.value, "paused_reason": conv.paused_reason,
+        "messages": [{"role": m.role.value, "content": m.content, "kind": m.kind} for m in messages],
+    }
+
+
+# ---------- Recruiter-facing (org-scoped) ----------
+
 @router.get("/interviews/{interview_id}/candidates", response_model=list[CandidateOut])
 async def list_candidates(
     interview_id: uuid.UUID,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    batch_id: uuid.UUID | None = None,
     limit: int = 100,
     offset: int = 0,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    iv_result = await db.execute(
-        select(Interview).where(Interview.id == interview_id, Interview.org_id == user.org_id)
-    )
-    if not iv_result.scalar_one_or_none():
-        raise HTTPException(404, "Interview not found")
-
-    limit = min(limit, 500)
-    result = await db.execute(
-        select(Candidate)
-        .where(Candidate.interview_id == interview_id)
-        .order_by(Candidate.created_at.desc())
-        .limit(limit)
-        .offset(offset)
-    )
+    await get_org_interview(interview_id, user, db)
+    q = select(Candidate).where(Candidate.interview_id == interview_id)
+    if batch_id:
+        q = q.where(Candidate.batch_id == batch_id)
+    result = await db.execute(q.order_by(Candidate.created_at.desc()).limit(min(max(limit, 1), 500)).offset(max(offset, 0)))
     return result.scalars().all()
 
 
-@router.post("/candidates/{candidate_id}/violations")
-async def log_violation(
-    candidate_id: uuid.UUID,
-    body: ViolationCreate,
-    db: AsyncSession = Depends(get_db),
+@router.get("/interviews/{interview_id}/batches")
+async def list_batches(interview_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await get_org_interview(interview_id, user, db)
+    rows = (await db.execute(
+        select(CandidateBatch, func.count(Candidate.id))
+        .outerjoin(Candidate, Candidate.batch_id == CandidateBatch.id)
+        .where(CandidateBatch.interview_id == interview_id)
+        .group_by(CandidateBatch.id).order_by(CandidateBatch.created_at.desc())
+    )).all()
+    return [{"id": str(b.id), "name": b.name, "source": b.source, "created_at": b.created_at.isoformat(),
+             "candidate_count": n} for b, n in rows]
+
+
+@router.get("/candidates/{candidate_id}", response_model=CandidateOut)
+async def get_candidate(candidate_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await get_org_candidate(candidate_id, user, db)
+
+
+@router.patch("/candidates/{candidate_id}", response_model=CandidateOut)
+async def update_candidate(
+    candidate_id: uuid.UUID, body: CandidateProfileUpdate, request: Request,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(404, "Candidate not found")
-    violation = ProctoringViolation(
-        candidate_id=candidate_id,
-        type=body.type,
-        details=body.details,
-    )
-    db.add(violation)
-    return {"status": "violation_logged"}
+    candidate = await get_org_candidate(candidate_id, user, db)
+    changes = body.model_dump(exclude_unset=True)
+    verified = changes.pop("verified", None)
+    for field, value in changes.items():
+        setattr(candidate, field, value)
+    if verified is True:
+        candidate.profile_verified_at = datetime.now(timezone.utc)
+    elif verified is False:
+        candidate.profile_verified_at = None
+    audit(db, user, "candidate_profile_updated", "candidate", candidate.id,
+          {"fields": sorted(changes), "verified": verified}, request)
+    await db.flush()
+    return candidate
+
+
+@router.post("/candidates/{candidate_id}/invite")
+async def regenerate_invite(candidate_id: uuid.UUID, request: Request,
+                            user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    candidate = await get_org_candidate(candidate_id, user, db)
+    if candidate.status == CandidateStatus.COMPLETED:
+        raise HTTPException(400, "Candidate has already completed the interview")
+    token = secrets.token_urlsafe(32)
+    candidate.invite_token_hash = hash_token(token)
+    audit(db, user, "candidate_invite_regenerated", "candidate", candidate.id, None, request)
+    return {"invite_link": f"/interview/invite/{token}"}
 
 
 @router.get("/candidates/{candidate_id}/violations")
-async def get_violations(
-    candidate_id: uuid.UUID,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    result = await db.execute(
-        select(ProctoringViolation)
-        .where(ProctoringViolation.candidate_id == candidate_id)
+async def get_violations(candidate_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await get_org_candidate(candidate_id, user, db)
+    violations = (await db.execute(
+        select(ProctoringViolation).where(ProctoringViolation.candidate_id == candidate_id)
         .order_by(ProctoringViolation.timestamp)
-    )
-    violations = result.scalars().all()
-    return [
-        {
-            "id": str(v.id),
-            "type": v.type,
-            "details": v.details,
-            "timestamp": v.timestamp.isoformat() if v.timestamp else None,
-        }
-        for v in violations
-    ]
+    )).scalars().all()
+    return [{"id": str(v.id), "type": v.type, "details": v.details,
+             "timestamp": v.timestamp.isoformat() if v.timestamp else None} for v in violations]
 
 
-@router.get("/candidates/{candidate_id}/conversation", response_model=ConversationOut)
-async def get_conversation(candidate_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(
-        select(Conversation)
-        .where(Conversation.candidate_id == candidate_id)
-        .options(selectinload(Conversation.messages))
-    )
-    conv = result.scalar_one_or_none()
-    if not conv:
-        raise HTTPException(404, "Conversation not found")
-    return conv
+@router.get("/candidates/{candidate_id}/transcript", response_model=list[MessageOut])
+async def get_transcript(candidate_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await get_org_candidate(candidate_id, user, db)
+    conv = (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate_id))).scalar_one()
+    return (await db.execute(
+        select(Message).where(Message.conversation_id == conv.id).order_by(Message.sequence_number)
+    )).scalars().all()
 
 
-@router.get("/interviews/by-token/{share_token}")
-async def get_interview_by_token(share_token: str, db: AsyncSession = Depends(get_db)):
-    token_hash = hash_token(share_token)
-    result = await db.execute(
-        select(Interview).where(Interview.share_token_hash == token_hash)
-    )
-    interview = result.scalar_one_or_none()
-    if not interview:
-        raise HTTPException(404, "Interview not found")
-    if interview.status.value != "active":
-        raise HTTPException(400, "Interview is not active")
-    if interview.expires_at and interview.expires_at < datetime.now(timezone.utc):
-        raise HTTPException(400, "Interview link has expired")
-
-    return {
-        "id": str(interview.id),
-        "title": interview.title,
-        "role": interview.role,
-        "company": interview.company,
-        "time_budget_minutes": interview.time_budget_minutes,
-    }
-
-
-@router.get("/candidates/by-invite/{invite_token}")
-async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(get_db)):
-    token_hash = hash_token(invite_token)
-    result = await db.execute(
-        select(Candidate).where(Candidate.invite_token_hash == token_hash)
-    )
-    candidate = result.scalar_one_or_none()
-    if not candidate:
-        raise HTTPException(404, "Invite not found")
-    if candidate.status != CandidateStatus.PENDING:
-        raise HTTPException(400, "Interview already started or completed")
-
-    interview_result = await db.execute(
-        select(Interview).where(Interview.id == candidate.interview_id)
-    )
-    interview = interview_result.scalar_one()
-
-    return {
-        "candidate_id": str(candidate.id),
-        "candidate_name": candidate.name,
-        "candidate_email": candidate.email or "",
-        "interview_id": str(interview.id),
-        "title": interview.title,
-        "role": interview.role,
-        "company": interview.company,
-        "time_budget_minutes": interview.time_budget_minutes,
-        "has_resume": bool(candidate.resume_text),
-    }
-
-
-@router.post("/interviews/{interview_id}/candidates/bulk")
+@router.post("/interviews/{interview_id}/candidates/bulk",
+             dependencies=[Depends(rate_limit("bulk_upload", 10))])
 async def bulk_upload_candidates(
-    interview_id: uuid.UUID,
+    interview_id: uuid.UUID, request: Request,
     files: list[UploadFile] = File(...),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    iv_result = await db.execute(
-        select(Interview).where(Interview.id == interview_id, Interview.org_id == user.org_id)
-    )
-    interview = iv_result.scalar_one_or_none()
-    if not interview:
-        raise HTTPException(404, "Interview not found")
+    interview = await get_org_interview(interview_id, user, db)
+    _interview_open(interview)
+    if len(files) > MAX_BULK_FILES:
+        raise HTTPException(400, f"Maximum {MAX_BULK_FILES} files per upload")
 
-    if len(files) > 50:
-        raise HTTPException(400, "Maximum 50 files per upload")
+    sem = asyncio.Semaphore(get_settings().resume_parse_concurrency)
+
+    async def parse(file: UploadFile) -> dict:
+        name = file.filename or "unknown"
+        try:
+            data = await file.read(5 * 1024 * 1024 + 1)
+            text = await extract_text_from_pdf(data)
+            async with sem:
+                parsed, ai_parsed = await parse_resume_text(text)
+            return {"filename": name, "ok": True, "text": text, "parsed": parsed, "ai_parsed": ai_parsed}
+        except ResumeError as e:
+            return {"filename": name, "ok": False, "error": str(e)}
+
+    parsed_files = await asyncio.gather(*(parse(f) for f in files))
+
+    batch = CandidateBatch(interview_id=interview.id, name=f"Upload {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC",
+                           source="bulk_upload", created_by=user.id)
+    db.add(batch)
+    await db.flush()
+
+    existing_emails = {e.lower() for e in (await db.execute(
+        select(Candidate.email).where(Candidate.interview_id == interview.id, Candidate.email.is_not(None))
+    )).scalars().all()}
 
     results = []
-    for file in files:
-        if not file.filename or not file.filename.lower().endswith(".pdf"):
-            results.append({"filename": file.filename or "unknown", "status": "error", "error": "Only PDF files accepted"})
+    for item in parsed_files:
+        if not item["ok"]:
+            results.append({"filename": item["filename"], "status": "error", "error": item["error"]})
             continue
+        p = item["parsed"]
+        if p.email and p.email.lower() in existing_emails:
+            results.append({"filename": item["filename"], "status": "duplicate", "name": p.name, "email": p.email,
+                            "error": "A candidate with this email already exists for this interview"})
+            continue
+        candidate, invite_token = await _new_candidate(
+            db, interview.id, p.name, p.email, batch_id=batch.id, resume_text=item["text"],
+            resume_skills=p.skills, resume_experience=p.experience,
+        )
+        if p.email:
+            existing_emails.add(p.email.lower())
+        results.append({
+            "filename": item["filename"], "status": "success", "candidate_id": str(candidate.id),
+            "name": p.name, "email": p.email, "skills": p.skills, "experience_years": p.years_of_experience,
+            "ai_parsed": item["ai_parsed"], "needs_review": True,
+            "invite_link": f"/interview/invite/{invite_token}",
+        })
 
-        try:
-            pdf_bytes = await file.read()
-            if len(pdf_bytes) > 5 * 1024 * 1024:
-                results.append({"filename": file.filename, "status": "error", "error": "File too large (max 5MB)"})
-                continue
-            parsed = await parse_resume(pdf_bytes)
-            resume_text = extract_text_from_pdf(pdf_bytes)
-
-            invite_token = secrets.token_urlsafe(32)
-            access_token = secrets.token_urlsafe(32)
-
-            candidate = Candidate(
-                interview_id=interview_id,
-                name=parsed.name,
-                email=parsed.email,
-                access_token_hash=hash_token(access_token),
-                invite_token_hash=hash_token(invite_token),
-                resume_text=resume_text,
-                resume_skills=parsed.skills,
-                resume_experience=[exp if isinstance(exp, dict) else exp.model_dump() for exp in parsed.experience],
-            )
-            db.add(candidate)
-            await db.flush()
-
-            conversation = Conversation(candidate_id=candidate.id)
-            db.add(conversation)
-            await db.flush()
-
-            results.append({
-                "filename": file.filename,
-                "status": "success",
-                "candidate_id": str(candidate.id),
-                "name": parsed.name,
-                "email": parsed.email,
-                "skills": parsed.skills,
-                "experience_years": parsed.years_of_experience,
-                "invite_link": f"/interview/invite/{invite_token}",
-            })
-        except Exception as e:
-            results.append({"filename": file.filename or "unknown", "status": "error", "error": str(e)})
-
-    return {"uploaded": len(results), "results": results}
+    audit(db, user, "resumes_bulk_uploaded", "candidate_batch", batch.id,
+          {"files": len(files), "created": sum(r["status"] == "success" for r in results)}, request)
+    return {"batch_id": str(batch.id), "uploaded": len(results), "results": results}
 
 
 @router.post("/interviews/{interview_id}/candidates/add")
 async def add_candidate_manually(
-    interview_id: uuid.UUID,
-    body: CandidateCreate,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    interview_id: uuid.UUID, body: CandidateCreate, request: Request,
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ):
-    iv_result = await db.execute(
-        select(Interview).where(Interview.id == interview_id, Interview.org_id == user.org_id)
-    )
-    if not iv_result.scalar_one_or_none():
-        raise HTTPException(404, "Interview not found")
-
-    invite_token = secrets.token_urlsafe(32)
-    access_token = secrets.token_urlsafe(32)
-
-    candidate = Candidate(
-        interview_id=interview_id,
-        name=body.name,
-        email=body.email,
-        access_token_hash=hash_token(access_token),
-        invite_token_hash=hash_token(invite_token),
-    )
-    db.add(candidate)
-    await db.flush()
-
-    conversation = Conversation(candidate_id=candidate.id)
-    db.add(conversation)
-    await db.flush()
-
-    return {
-        "candidate_id": str(candidate.id),
-        "name": candidate.name,
-        "email": candidate.email,
-        "invite_link": f"/interview/invite/{invite_token}",
-    }
+    interview = await get_org_interview(interview_id, user, db)
+    _interview_open(interview)
+    candidate, invite_token = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip(),
+                                                   profile_verified_at=datetime.now(timezone.utc))
+    audit(db, user, "candidate_added", "candidate", candidate.id, None, request)
+    return {"candidate_id": str(candidate.id), "name": candidate.name, "email": candidate.email,
+            "invite_link": f"/interview/invite/{invite_token}"}

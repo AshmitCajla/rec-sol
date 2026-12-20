@@ -1,32 +1,48 @@
 import logging
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from app.config import get_settings
+from app.database import engine
+from app.redis_client import get_redis, close_redis
 from app.routers import auth, interviews, candidates, evaluations
 from app.websocket import interview_ws
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
-app = FastAPI(title="Rec-sol", description="AI Technical Screening Platform", version="1.0.0")
-
 settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings.validate_runtime()
+    yield
+    await close_redis()
+    await engine.dispose()
+
+
+app = FastAPI(title="Rec-sol", description="AI Technical Screening Platform", version="1.1.0", lifespan=lifespan)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-MAX_UPLOAD_SIZE = 50 * 1024 * 1024
+MAX_BODY_BYTES = 60 * 1024 * 1024
 
 
 @app.middleware("http")
-async def limit_upload_size(request: Request, call_next):
-    content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > MAX_UPLOAD_SIZE:
-        return JSONResponse(status_code=413, content={"detail": "Upload too large (max 50MB)"})
+async def limit_body_size(request: Request, call_next):
+    try:
+        if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
+            return JSONResponse(status_code=413, content={"detail": "Request body too large"})
+    except ValueError:
+        return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length"})
     return await call_next(request)
 
 
@@ -39,9 +55,43 @@ app.include_router(interview_ws.router)
 
 @app.get("/api/health")
 async def health():
-    from app.websocket.interview_ws import active_connections
+    """Liveness: the process is up."""
+    return {"status": "ok"}
+
+
+@app.get("/api/ready")
+async def ready():
+    """Readiness: dependencies reachable. Load balancers should route on this."""
+    checks = {}
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception as e:
+        checks["database"] = f"error: {type(e).__name__}"
+    redis = get_redis()
+    if redis is None:
+        checks["redis"] = "not_configured"
+    else:
+        try:
+            await redis.ping()
+            checks["redis"] = "ok"
+        except Exception as e:
+            checks["redis"] = f"error: {type(e).__name__}"
+    ok = checks["database"] == "ok" and checks["redis"] in ("ok", "not_configured")
+    return JSONResponse(status_code=200 if ok else 503, content={"status": "ready" if ok else "degraded", **checks})
+
+
+@app.get("/api/metrics")
+async def metrics():
+    from app.services.sessions import sessions
+    from app.services.llm_service import llm_gateway
+    from app.services.eval_queue import queue_depth
+    pool = engine.pool
     return {
-        "status": "healthy",
-        "service": "rec-sol",
-        "active_interviews": len(active_connections),
+        "connected_sessions": await sessions.count(),
+        "llm_slots_in_use": await llm_gateway.limiter.in_use(),
+        "llm_capacity": llm_gateway.limiter.capacity,
+        "evaluation_queue_depth": await queue_depth(),
+        "db_pool": {"size": pool.size(), "checked_out": pool.checkedout(), "overflow": pool.overflow()},
     }
