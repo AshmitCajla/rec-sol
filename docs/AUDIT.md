@@ -94,3 +94,27 @@ No recordings are stored. The camera and screen streams never leave the browser.
 4. **Proctoring**: honest copy, pause on signal loss, dedupe, accommodations (X1–X6).
 5. **Workflow**: blueprint approval, batches, resume correction, decisions (W1–W3, C11).
 6. **Verification**: pytest against a clean `recsol_test` database, migrations from empty, lint and typecheck, load tests at 100, 1k, 5k and 20k (with the limits stated plainly).
+
+---
+
+## Status after remediation (2026-12-20)
+
+| Area | Findings | Status |
+|---|---|---|
+| Security | S1 | **Owner action required:** rotate the keys. |
+| | S2–S10, S12 | Fixed and covered by `tests/test_security.py`. |
+| | S11, S13 | Open; see KNOWN_LIMITATIONS.md. |
+| Correctness | C1–C12 | Fixed. C9: the upload is concurrent but still runs inside the request. |
+| Scalability | P1–P3, P5 | Fixed and load tested (LOAD_TEST.md). |
+| | P4 | Open: the circuit breaker is per process. |
+| Proctoring | X1–X6 | Fixed. Real-browser permission testing is still pending. |
+| Workflow | W1–W3 | Fixed. |
+| Frontend/tooling | F1–F3 | Fixed: `tsc` and `eslint` are clean, `next build` passes, 29 backend tests pass. |
+
+Further defects found during verification and fixed:
+- Template competency weights were never sent to the API.
+- The Alembic URL was hardcoded, and the initial downgrade left enum types behind.
+- The Redis pool was unbounded.
+- A single Redis or DB-pool error dropped the whole interview.
+- Dynamic pages failed `next build` (params read outside Suspense).
+- Login hid the rate-limit message behind "Invalid email or password".

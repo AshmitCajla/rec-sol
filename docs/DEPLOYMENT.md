@@ -1,0 +1,84 @@
+# Deployment & migrations
+
+## Components
+
+| Process | Command | Scale |
+|---|---|---|
+| Web/API + WebSocket | `uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-ping-interval 30 --ws-ping-timeout 30` | Horizontally, behind a load balancer that supports WebSockets. Stateless: any instance can serve any candidate. |
+| Evaluation worker | `python -m app.workers.evaluation_worker` | 1+ instances. Separate from web, so long evaluations never block interview turns. |
+| PostgreSQL 16 | managed | Use PgBouncer (transaction mode) once more than a few instances run. |
+| Redis 7 | managed | **Required outside development.** Holds the session registry, global caps, locks, LLM limiter, rate limits and evaluation queue. |
+| Frontend (Next.js) | `next build && next start`, or Vercel | Static and edge. Set `NEXT_PUBLIC_API_URL`. |
+
+## Required environment (backend)
+
+| Variable | Notes |
+|---|---|
+| `ENVIRONMENT=production` | Turns on startup checks. The app **refuses to start** with a weak JWT secret, a missing `REDIS_URL`, or `LLM_PROVIDER=mock`. |
+| `JWT_SECRET_KEY` | 32+ random chars: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `DATABASE_URL` | `postgresql+asyncpg://…` |
+| `REDIS_URL` | `redis://…` or `rediss://…` |
+| `CORS_ORIGINS` | JSON list with your frontend origin only, e.g. `["https://app.example.com"]` |
+| `GROQ_API_KEY`, `OPENROUTER_API_KEY` | At least one. Never commit them. |
+| `GNANI_API_KEY`, `GNANI_STT_URL`, `GNANI_TTS_URL` | Optional. Without them candidates answer by text and questions are read by the browser. **The Gnani adapter is unverified;** check its request and response format against Gnani's docs before enabling it. |
+| `LLM_MAX_CONCURRENCY` | Global in-flight LLM calls across all instances. Set it to what your provider quota sustains. |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Per process. Budget: `instances × (pool + overflow) + workers × (pool + overflow) < Postgres max_connections` (or PgBouncer's client limit). |
+| `DB_DISABLE_PREPARED_STATEMENTS=true` | Required behind PgBouncer in transaction mode. |
+| `REDIS_MAX_CONNECTIONS` | Per process (default 50). |
+| `TRUST_PROXY_HEADERS=true` | Only behind a proxy you control. Rate limits then key on `X-Forwarded-For`. |
+
+## Migrations
+
+Alembic reads `DATABASE_URL` from the environment (or `.env`); the URL in `alembic.ini` is only a fallback.
+
+```bash
+cd backend
+pg_dump -Fc "$DATABASE_URL_SYNC" > backup-$(date +%F).dump   # always back up first
+venv/bin/alembic upgrade head
+venv/bin/alembic check        # must print "No new upgrade operations detected"
+```
+
+Run migrations **once per deploy, before new web instances start**: a release command on Render, or a one-off job. Don't run them from every instance at boot.
+
+### Migration `97a3a428fbe7` (this audit)
+
+- Adds blueprint approval, batches, accommodations, question tracking, idempotent turns (`uq_conversation_turn`), nullable evidence scores, and recruiter decisions.
+- **Existing interviews become `blueprint_status=draft`.** They stop accepting new candidates until a recruiter approves them on the interview page. Candidates who already received invites can still use them. This is deliberate: old interviews were never reviewed against the new blueprint rules.
+- Evidence rows from the old "insufficient data" evaluations, which were placeholder scores, are converted to `score=NULL, status=not_assessed`.
+- The column `candidates.access_token_hash` (unused) is dropped.
+- Downgrade works, but it is lossy: "not assessed" scores become `0`.
+
+Verified: `upgrade head → downgrade base → upgrade head` on an empty database, plus `alembic check` clean (2026-12-20).
+
+## Render (free tier caveats)
+
+Free Render web services sleep when idle and allow one instance. That's fine for demos, not for interviews: a cold start mid-interview means a reconnect. For real use:
+1. Web service: Docker (`backend/Dockerfile`), with the start command from the table above and `/api/ready` as the health check.
+2. Background worker: same image, command `python -m app.workers.evaluation_worker`.
+3. Managed Postgres and Redis (Render Key Value) in the same region.
+4. Pre-deploy command: `alembic upgrade head`.
+
+## Health & metrics
+
+- `GET /api/health`: liveness only.
+- `GET /api/ready`: DB and Redis reachable (returns 503 otherwise). Route traffic on this.
+- `GET /api/metrics`: connected sessions (global), LLM slots in use and capacity, evaluation queue depth, DB pool usage. **Unauthenticated:** keep it off the public internet, or put it behind your proxy's auth.
+
+## Local development
+
+```bash
+brew services start postgresql@16 redis
+cd backend && python3 -m venv venv && venv/bin/pip install -r requirements-dev.txt
+cp .env.example .env      # fill in values
+venv/bin/alembic upgrade head
+venv/bin/uvicorn app.main:app --port 8001 --reload
+venv/bin/python -m app.workers.evaluation_worker     # second terminal
+cd ../frontend && npm install && npm run dev
+```
+
+## Verification commands
+
+```bash
+cd backend && venv/bin/pytest -q                 # uses recsol_test DB + Redis db 15; refuses non-test DBs
+cd frontend && npx tsc --noEmit && npx eslint src && npx next build
+```
