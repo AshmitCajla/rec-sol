@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -69,6 +70,9 @@ class Settings(BaseSettings):
 
     # Email: console (log only) | file (write .eml to email_outbox_dir) | smtp
     email_backend: str = "file"
+    # Demo deployments without SMTP: invitations are never sent; their status stays "captured" (never "sent"),
+    # and recruiters share the invite link shown in the dashboard instead. Must be set explicitly.
+    email_disabled_ok: bool = False
     email_outbox_dir: str = "var/outbox"
     email_from: str = "Rec-sol <no-reply@localhost>"
     smtp_host: str = ""
@@ -84,6 +88,15 @@ class Settings(BaseSettings):
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 
+    @field_validator("database_url")
+    @classmethod
+    def _asyncpg_url(cls, v: str) -> str:
+        # Hosting providers (Render, Heroku) hand out postgres:// URLs; SQLAlchemy async needs the asyncpg driver.
+        for prefix in ("postgres://", "postgresql://"):
+            if v.startswith(prefix):
+                return "postgresql+asyncpg://" + v[len(prefix):]
+        return v
+
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
@@ -96,9 +109,11 @@ class Settings(BaseSettings):
                 raise RuntimeError("LLM_PROVIDER=mock is not allowed outside development/test")
             if not self.redis_url:
                 raise RuntimeError("REDIS_URL is required outside development/test")
-            if self.email_backend != "smtp" or not self.smtp_host:
+            if (self.email_backend != "smtp" or not self.smtp_host) and not (
+                    self.email_disabled_ok and self.email_backend == "console"):
                 # 'file' and 'console' never send anything; recruiters would believe invitations went out.
-                raise RuntimeError("Outside development/test set EMAIL_BACKEND=smtp and SMTP_HOST")
+                raise RuntimeError("Outside development/test set EMAIL_BACKEND=smtp and SMTP_HOST "
+                                   "(or, for a demo, EMAIL_BACKEND=console with EMAIL_DISABLED_OK=true)")
             if self.app_base_url.startswith("http://localhost"):
                 raise RuntimeError("APP_BASE_URL must be the public frontend URL (it is used in invitation links)")
 

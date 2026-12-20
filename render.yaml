@@ -1,0 +1,46 @@
+# Render Blueprint: New > Blueprint > pick this repo. Secrets marked sync:false are asked for on creation.
+services:
+  - type: web
+    name: rec-sol-api
+    runtime: docker
+    rootDir: backend
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase: { name: rec-sol-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: rec-sol-redis, property: connectionString }
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: EMAIL_BACKEND
+        value: smtp
+      - key: SMTP_HOST
+        sync: false   # e.g. smtp.gmail.com (Gmail / Google Workspace)
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false   # the full sending address
+      - key: SMTP_PASSWORD
+        sync: false   # Gmail: a 16-character app password, not your normal password
+      - key: EMAIL_FROM
+        sync: false   # e.g. Rec-sol <you@gmail.com>; must be the SMTP account's address
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GNANI_API_KEY
+        sync: false
+      - key: APP_BASE_URL
+        sync: false   # the Vercel frontend URL, e.g. https://rec-sol.vercel.app
+      - key: CORS_ORIGINS
+        sync: false   # JSON list, e.g. ["https://rec-sol.vercel.app"]
+  - type: keyvalue
+    name: rec-sol-redis
+    plan: free
+    ipAllowList: []
+databases:
+  - name: rec-sol-db
+    plan: free

@@ -17,7 +17,9 @@ from app.database import Base
 from app.models import *
 
 if os.environ.get("DATABASE_URL"):
-    config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"].replace("%", "%%"))
+    from app.config import Settings
+    url = Settings._asyncpg_url(os.environ["DATABASE_URL"])  # accept postgres:// URLs from hosting providers
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
 else:
     from app.config import get_settings
     config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
