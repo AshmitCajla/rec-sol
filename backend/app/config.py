@@ -103,8 +103,11 @@ class Settings(BaseSettings):
     # rest: one request per finished answer (verified live 2026-12-20) | stream: wss://.../stt/v3/stream
     # (implemented to the protocol of Gnani's official client; NOT verified against the live service).
     gnani_stt_mode: str = "rest"
-    # rest: one WAV per turn (verified live) | sse: /api/v1/tts/sse chunks (implemented, not verified live).
-    gnani_tts_mode: str = "rest"
+    # sse: /api/v1/tts/sse chunks, played as they arrive (verified live 2026-12-20: first audio ~0.35 s vs ~1.6 s
+    # for a whole WAV) | rest: one WAV per turn. If a stream yields nothing, the browser reads the text aloud itself.
+    gnani_tts_mode: str = "sse"
+    # Reasoning effort for LLM calls during a live turn (Groq gpt-oss); empty = provider default.
+    interview_reasoning_effort: str = "low"
     # Circuit breaker: after this many consecutive provider failures, skip the provider for the cool-down.
     provider_breaker_failures: int = 3
     provider_breaker_cooldown_seconds: int = 30

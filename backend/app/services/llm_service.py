@@ -21,6 +21,9 @@ class LLMUnavailable(Exception):
 
 # Set to a list by a caller that wants the time spent in LLM calls (e.g. per interview turn).
 llm_timings: contextvars.ContextVar[list | None] = contextvars.ContextVar("llm_timings", default=None)
+# Set for live interview turns only: a lower reasoning effort roughly halves Groq gpt-oss latency (measured 1.1 s ->
+# 0.5 s per call). The post-interview evaluation never sets it and keeps the model's full reasoning.
+llm_reasoning_effort: contextvars.ContextVar[str | None] = contextvars.ContextVar("llm_reasoning_effort", default=None)
 
 
 class LLMResponse:
@@ -58,8 +61,10 @@ class LLMGateway:
         self._unhealthy_until[provider] = time.monotonic() + seconds
 
     async def _call_groq(self, messages, temperature, max_tokens: int) -> LLMResponse:
+        effort = llm_reasoning_effort.get()
+        extra = {"extra_body": {"reasoning_effort": effort}} if effort and "gpt-oss" in self.settings.groq_model else {}
         response = await self.groq_client.chat.completions.create(
-            model=self.settings.groq_model, messages=messages, temperature=temperature, max_tokens=max_tokens,
+            model=self.settings.groq_model, messages=messages, temperature=temperature, max_tokens=max_tokens, **extra,
         )
         return LLMResponse(response.choices[0].message.content or "", "groq", self.settings.groq_model)
 

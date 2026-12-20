@@ -247,6 +247,7 @@ async def test_tts_crash_still_tells_browser_to_speak_itself(client, live_server
     async def boom(text):
         raise RuntimeError("provider returned something unexpected")
     monkeypatch.setattr(tts_service, "synthesize", boom)
+    monkeypatch.setattr(tts_service.settings, "gnani_tts_mode", "rest")
     cid, tok = await _session(client)
     async with Session(live_server, cid, tok) as s:
         await s.send(type="start_interview")
@@ -257,6 +258,25 @@ async def test_tts_crash_still_tells_browser_to_speak_itself(client, live_server
             if audio["type"] == "interviewer_audio":
                 break
         assert audio["speech_id"] == msg["speech_id"] and audio["audio"] is None
+
+
+async def test_tts_stream_crash_still_tells_browser_to_speak_itself(client, live_server, gnani, monkeypatch):
+    """Streaming mode: a crash before any audio ends the speech with zero chunks so the browser reads the text."""
+    async def boom(text):
+        raise RuntimeError("stream broke")
+        yield b""  # pragma: no cover - makes this an async generator
+    monkeypatch.setattr(tts_service, "stream", boom)
+    monkeypatch.setattr(tts_service.settings, "gnani_tts_mode", "sse")
+    cid, tok = await _session(client)
+    async with Session(live_server, cid, tok) as s:
+        await s.send(type="start_interview")
+        msg = await _until(s, {"interviewer_message"})
+        assert msg["audio_mode"] == "stream"
+        while True:
+            audio = json.loads(await asyncio.wait_for(s.ws.recv(), 10))
+            if audio["type"] == "interviewer_audio_end":
+                break
+        assert audio["speech_id"] == msg["speech_id"] and audio["chunks"] == 0
 
 
 async def test_tts_sse_unreadable_chunk_is_skipped(gnani, monkeypatch):

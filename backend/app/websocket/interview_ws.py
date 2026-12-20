@@ -41,7 +41,7 @@ from app.services.conversation_state import InvalidStateTransition, public_phase
 from app.services.eval_queue import enqueue_evaluation
 from app.services.email_service import notify_completion
 from app.services import intent as intents
-from app.services.llm_service import ProviderBusy, LLMUnavailable, llm_timings
+from app.services.llm_service import ProviderBusy, LLMUnavailable, llm_timings, llm_reasoning_effort
 from app.services.voice_metrics import record_turn
 from app.services.proctoring import required_signals
 from app.services.sessions import sessions, LockBusy
@@ -222,10 +222,12 @@ async def _handle_text_turn(sess: Session, text: str, turn_id: uuid.UUID, *, rec
     await sess.send({"type": "processing", "turn_id": str(turn_id)})
     timings: list[float] = []
     token = llm_timings.set(timings)
+    effort_token = llm_reasoning_effort.set(tts_service.settings.interview_reasoning_effort or None)
     try:
         async with sessions.candidate_lock(cid):
             result = await interview_engine.answer(cid, text, turn_id)
     finally:
+        llm_reasoning_effort.reset(effort_token)
         llm_timings.reset(token)
     total_ms = _ms(received)
 

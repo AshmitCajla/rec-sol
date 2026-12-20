@@ -20,6 +20,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 @pytest.fixture
 def gnani(monkeypatch):
     fake = FakeGnani()
+    monkeypatch.setattr(tts_service.settings, "gnani_tts_mode", "rest")  # this fake implements the REST endpoint
     for svc in (stt_service, tts_service):
         monkeypatch.setattr(svc.settings, "gnani_api_key", fake.key)
         monkeypatch.setattr(svc, "transport", fake.transport())
