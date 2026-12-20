@@ -344,3 +344,26 @@ Backfill: existing evaluations get their candidate's pinned version. Evaluator p
 - The Phase 6 tests were run 8 times in a row, after fixing a nondeterministic name-replacement order found by repeated runs.
 - Benchmark data, drafts and results are git-ignored because they contain transcripts.
 - Protocol: `docs/EVALUATION_BENCHMARK.md`.
+
+## Phase 7 results: proctoring and interview integrity
+
+One policy module (`backend/app/services/proctoring.py`) now decides what pauses the interview, what the browser watches, whether copy/paste is blocked in the page, and what the consent screen discloses. Server, client and consent text can no longer disagree.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Modes Strict / Standard / Off with explicit per-mode policy (required signals, monitored signals, in-page blocking) | **VERIFIED** | `test_policy_per_mode_and_accommodation`; policy returned in both entry endpoints (`test_entry_returns_policy_with_accommodation`) |
+| 2 | Candidate accommodations: remove device requirements and in-page copy/paste blocking; events still logged | **VERIFIED** | Same tests; browser run on the dev QA candidate (Standard + accommodation): copy and paste not blocked, both logged |
+| 3 | Fullscreen, visibility and focus changes, camera end and mute, screen-share end, with recovery events (`tab_visible`, `fullscreen_restored`, `camera_restored`, `screen_share_restored`) | **IMPLEMENTED**; recovery types accepted server-side **VERIFIED** | `test_recovery_events_are_accepted_and_deduplicated`. Browser-side listeners were not exercised on a real camera or screen share (the pane has no camera) |
+| 4 | Event deduplication: 3 s per type in the client, 5 s per type on the server, plus 60 per minute per candidate | **VERIFIED** (server) | Duplicate returns `deduplicated`; unknown type returns 400 |
+| 5 | Signal-loss pause and recovery: a required signal pauses the interview and restoring it resumes; paused and reconnecting time no longer counts against the time budget (capped at 10 min in total) | **VERIFIED** | `test_paused_time_does_not_count_against_the_budget`, `test_excluded_pause_time_is_capped`; migration `075ac8d94ab3` (`conversations.paused_seconds`) |
+| 6 | Explain what happened, without blame: the pause banner names the device, says answers are saved, the clock is stopped and it is not treated as misconduct | **IMPLEMENTED** | Copy in `interview-room.tsx` (`role="alert"`). Not seen live, because the pause needs a camera |
+| 7 | Disclosure of what is accessed, sent, not recorded and cannot be detected, generated from the policy | **VERIFIED** | Browser: consent screen for the accommodated candidate shows "The camera is not used" and the Alt+Tab limitation |
+| 8 | Events never reach the evaluator and are never labelled cheating | **VERIFIED** | `test_integrity_events_never_reach_the_evaluator` (marker event absent from every LLM prompt); recruiter timeline says "never part of the score or proof of misconduct" |
+| 9 | Recording indicators | **VERIFIED** (reviewed) | The only red dot shows while the microphone is capturing an answer, which is accurate. The camera badge says "not recorded", which is also accurate: video stays local |
+
+**Checks:**
+- `pytest`: 104 passed.
+- Mutation check: removing the pause-time accounting on resume, and blocking copy/paste in Standard mode, each failed a Phase 7 test.
+- Migration round trip clean (downgrade, upgrade, `alembic check`).
+- Dev DB backed up to `~/recsol-backups/recsol-pre-phase7-202612201554.dump` before migrating. Row counts were unchanged (5 candidates, 23 messages, 3 evaluations).
+- On the dev DB, the synthetic "Dev Voice QA (synthetic)" candidate was given an accommodation for the browser run.
