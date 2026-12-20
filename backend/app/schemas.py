@@ -76,9 +76,10 @@ class InterviewCreate(BaseModel):
     criteria: list[str] = []
     question_bank: list[QuestionBlueprint] = []
     competency_weights: list[CompetencyWeight] = []
-    time_budget_minutes: int = 30
-    max_uses: int = 0
+    time_budget_minutes: int = Field(default=30, ge=5, le=120)
+    max_uses: int = Field(default=0, ge=0)
     expires_at: datetime | None = None
+    proctoring_mode: str = Field(default="standard", pattern="^(strict|standard|off)$")
 
 
 class InterviewOut(BaseModel):
@@ -93,7 +94,11 @@ class InterviewOut(BaseModel):
     time_budget_minutes: int
     rubric_version: str
     max_uses: int
+    uses_count: int = 0
     expires_at: datetime | None
+    blueprint_status: str = "draft"
+    blueprint_approved_at: datetime | None = None
+    proctoring_mode: str = "standard"
     created_at: datetime
     share_link: str | None = None
     candidate_count: int = 0
@@ -108,13 +113,24 @@ class InterviewUpdate(BaseModel):
     criteria: list[str] | None = None
     question_bank: list[QuestionBlueprint] | None = None
     competency_weights: list[CompetencyWeight] | None = None
-    time_budget_minutes: int | None = None
+    time_budget_minutes: int | None = Field(default=None, ge=5, le=120)
     status: InterviewStatus | None = None
+    proctoring_mode: str | None = Field(default=None, pattern="^(strict|standard|off)$")
 
 
 class CandidateCreate(BaseModel):
-    name: str
-    email: str = ""
+    name: str = Field(min_length=1, max_length=255)
+    email: str = Field(default="", max_length=255)
+
+
+class CandidateProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+    resume_skills: list[str] | None = None
+    resume_experience: list[dict] | None = None
+    verified: bool | None = None
+    proctoring_accommodation: bool | None = None
+    accommodation_notes: str | None = Field(default=None, max_length=2000)
 
 
 class CandidateOut(BaseModel):
@@ -123,6 +139,12 @@ class CandidateOut(BaseModel):
     name: str
     email: str | None
     status: CandidateStatus
+    batch_id: uuid.UUID | None = None
+    profile_verified_at: datetime | None = None
+    proctoring_accommodation: bool = False
+    accommodation_notes: str | None = None
+    resume_skills: list | None = None
+    resume_experience: list | None = None
     consent_given_at: datetime | None
     started_at: datetime | None
     completed_at: datetime | None
@@ -134,6 +156,8 @@ class MessageOut(BaseModel):
     id: uuid.UUID
     role: MessageRole
     content: str
+    kind: str | None = None
+    competency: str | None = None
     sequence_number: int
     timestamp: datetime
     duration_ms: int | None
@@ -154,7 +178,8 @@ class ConversationOut(BaseModel):
 class EvidenceOut(BaseModel):
     competency: str
     weight: float
-    score: int
+    score: int | None
+    status: str = "assessed"
     evidence_quotes: list
     expected_elements: list
     missing_concepts: list
@@ -173,6 +198,9 @@ class EvaluationOut(BaseModel):
     model_provider: str | None
     model_name: str | None
     rubric_version: str | None
+    prompt_version: str | None = None
+    coverage: float | None = None
+    summary: str | None = None
     evidence: list[EvidenceOut] = []
     created_at: datetime
     model_config = {"from_attributes": True}
@@ -180,7 +208,8 @@ class EvaluationOut(BaseModel):
 
 class RecruiterReviewCreate(BaseModel):
     override_recommendation: Recommendation | None = None
-    feedback: str
+    decision: str | None = Field(default=None, pattern="^(advance|hold|reject)$")
+    feedback: str = Field(min_length=1, max_length=10000)
 
 
 class RecruiterReviewOut(BaseModel):
@@ -188,6 +217,7 @@ class RecruiterReviewOut(BaseModel):
     evaluation_id: uuid.UUID
     reviewer_id: uuid.UUID
     override_recommendation: Recommendation | None
+    decision: str | None = None
     feedback: str
     created_at: datetime
     model_config = {"from_attributes": True}
@@ -212,7 +242,8 @@ class LLMAnswerAnalysis(BaseModel):
 
 class LLMEvaluationScore(BaseModel):
     competency: str
-    score: int = Field(ge=1, le=5)
+    assessed: bool = True
+    score: int | None = Field(default=None, ge=1, le=5)
     evidence_quotes: list[str]
     expected_elements: list[str]
     missing_concepts: list[str]
@@ -221,7 +252,5 @@ class LLMEvaluationScore(BaseModel):
 
 
 class LLMFullEvaluation(BaseModel):
-    overall_recommendation: str
-    overall_score: float
     competency_scores: list[LLMEvaluationScore]
     summary: str

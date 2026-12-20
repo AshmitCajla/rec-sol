@@ -91,7 +91,7 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     organization = relationship("Organization", back_populates="users")
-    interviews = relationship("Interview", back_populates="created_by_user")
+    interviews = relationship("Interview", back_populates="created_by_user", foreign_keys="Interview.created_by")
     reviews = relationship("RecruiterReview", back_populates="reviewer")
 
 
@@ -113,12 +113,30 @@ class Interview(Base):
     rubric_version = Column(String(50), default="1.0")
     expires_at = Column(DateTime(timezone=True))
     max_uses = Column(Integer, default=0)
+    uses_count = Column(Integer, nullable=False, default=0, server_default="0")
+    # draft -> approved. Invites and share-link registration require an approved blueprint.
+    blueprint_status = Column(String(20), nullable=False, default="draft", server_default="draft")
+    blueprint_approved_at = Column(DateTime(timezone=True))
+    blueprint_approved_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
+    # strict: camera + screen required | standard: camera required | off: no proctoring signals required
+    proctoring_mode = Column(String(20), nullable=False, default="standard", server_default="standard")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     organization = relationship("Organization", back_populates="interviews")
-    created_by_user = relationship("User", back_populates="interviews")
+    created_by_user = relationship("User", back_populates="interviews", foreign_keys=[created_by])
     candidates = relationship("Candidate", back_populates="interview")
     evaluations = relationship("Evaluation", back_populates="interview")
+
+
+class CandidateBatch(Base):
+    __tablename__ = "candidate_batches"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    source = Column(String(30), nullable=False, default="bulk_upload")
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class Candidate(Base):
@@ -126,10 +144,13 @@ class Candidate(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
     interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("candidate_batches.id"), index=True)
     name = Column(String(255), nullable=False)
     email = Column(String(255))
     status = Column(SAEnum(CandidateStatus), default=CandidateStatus.PENDING, index=True)
-    access_token_hash = Column(String(255), unique=True)
+    profile_verified_at = Column(DateTime(timezone=True))
+    proctoring_accommodation = Column(Boolean, nullable=False, default=False, server_default="false")
+    accommodation_notes = Column(Text)
     attempts_used = Column(Integer, default=0)
     consent_given_at = Column(DateTime(timezone=True))
     started_at = Column(DateTime(timezone=True))
@@ -160,6 +181,12 @@ class Conversation(Base):
     version = Column(Integer, default=1)
     last_sequence_number = Column(Integer, default=0)
     paused_at = Column(DateTime(timezone=True))
+    paused_reason = Column(String(100))
+    current_question_index = Column(Integer, nullable=False, default=0, server_default="0")
+    current_followups = Column(Integer, nullable=False, default=0, server_default="0")
+    question_started_at = Column(DateTime(timezone=True))
+    # {competency: {"questions": n, "answers": n, "followups": n}}
+    coverage = Column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     candidate = relationship("Candidate", back_populates="conversation")
@@ -170,6 +197,7 @@ class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (
         UniqueConstraint("conversation_id", "sequence_number", name="uq_conversation_sequence"),
+        UniqueConstraint("conversation_id", "turn_id", name="uq_conversation_turn"),
         Index("ix_messages_conversation_id", "conversation_id"),
     )
 
@@ -177,7 +205,11 @@ class Message(Base):
     conversation_id = Column(UUID(as_uuid=True), ForeignKey("conversations.id"), nullable=False)
     role = Column(SAEnum(MessageRole), nullable=False)
     content = Column(Text, nullable=False)
-    turn_id = Column(UUID(as_uuid=True), default=gen_uuid)
+    turn_id = Column(UUID(as_uuid=True), default=gen_uuid, nullable=False)
+    # question | followup | answer | closing
+    kind = Column(String(20))
+    competency = Column(String(100))
+    question_index = Column(Integer)
     status = Column(String(50), default="delivered")
     duration_ms = Column(Integer)
     sequence_number = Column(Integer, nullable=False)
@@ -199,6 +231,9 @@ class Evaluation(Base):
     model_name = Column(String(100))
     prompt_version = Column(String(50))
     rubric_version = Column(String(50))
+    # Fraction of total competency weight that has verified evidence (0..1).
+    coverage = Column(Float)
+    summary = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     candidate = relationship("Candidate", back_populates="evaluations")
@@ -214,7 +249,9 @@ class EvaluationEvidence(Base):
     evaluation_id = Column(UUID(as_uuid=True), ForeignKey("evaluations.id"), nullable=False, index=True)
     competency = Column(String(100), nullable=False)
     weight = Column(Float, nullable=False)
-    score = Column(Integer, nullable=False)
+    # NULL when not assessed; never a placeholder number.
+    score = Column(Integer)
+    status = Column(String(20), nullable=False, default="assessed", server_default="assessed")
     evidence_quotes = Column(JSONB, default=list)
     expected_elements = Column(JSONB, default=list)
     missing_concepts = Column(JSONB, default=list)
@@ -232,6 +269,7 @@ class RecruiterReview(Base):
     evaluation_id = Column(UUID(as_uuid=True), ForeignKey("evaluations.id"), nullable=False)
     reviewer_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     override_recommendation = Column(SAEnum(Recommendation))
+    decision = Column(String(20))  # advance | hold | reject
     feedback = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
