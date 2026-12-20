@@ -42,13 +42,36 @@ function CandidateRow({ c, interviewId, onChanged }: { c: Candidate; interviewId
     try {
       const r = await api.regenerateInvite(c.id);
       const full = `${window.location.origin}${r.invite_link}`;
-      setLink(full);
+      setLink(`${full} · expires ${new Date(r.expires_at).toLocaleDateString()}`);
       navigator.clipboard.writeText(full).catch(() => {});
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed");
     }
   };
 
+  const erase = async () => {
+    const reason = window.prompt(
+      `Erase ${c.name}'s personal data? This permanently removes their resume, transcript, evidence quotes and ` +
+      `proctoring events, and invalidates their links. Scores and your decision are kept without identifying text. ` +
+      `This cannot be undone.\n\nReason (recorded in the audit log):`);
+    if (!reason || reason.trim().length < 3) return;
+    try {
+      await api.eraseCandidateData(c.id, reason.trim());
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Erase failed");
+    }
+  };
+
+  if (c.erased_at) {
+    return (
+      <div className="px-6 py-3 text-xs text-muted-foreground">
+        Personal data erased on {new Date(c.erased_at).toLocaleDateString()}.
+      </div>
+    );
+  }
+
+  const inviteExpired = !!c.invite_expires_at && new Date(c.invite_expires_at) < new Date();
   const statusStyle = c.status === "completed" ? "bg-green-500/10 text-green-500"
     : c.status === "in_progress" ? "bg-blue-500/10 text-blue-500" : "bg-muted text-muted-foreground";
 
@@ -62,6 +85,7 @@ function CandidateRow({ c, interviewId, onChanged }: { c: Candidate; interviewId
               ? <span className="text-[10px] rounded bg-green-500/10 text-green-500 px-1.5">verified</span>
               : <span className="text-[10px] rounded bg-amber-500/10 text-amber-500 px-1.5">needs review</span>}
             {c.proctoring_accommodation && <span className="text-[10px] rounded bg-blue-500/10 text-blue-500 px-1.5">accommodation</span>}
+            {inviteExpired && c.status !== "completed" && <span className="text-[10px] rounded bg-red-500/10 text-red-500 px-1.5">invite expired</span>}
           </p>
           <p className="text-xs text-muted-foreground truncate">
             {c.email || "no email"}{c.resume_skills?.length ? ` · ${c.resume_skills.slice(0, 5).join(", ")}` : ""}
@@ -72,6 +96,7 @@ function CandidateRow({ c, interviewId, onChanged }: { c: Candidate; interviewId
           {c.status !== "completed" && <button onClick={() => setEditing(!editing)} className="text-primary hover:underline">{editing ? "Close" : "Review"}</button>}
           {c.status !== "completed" && <button onClick={newInvite} className="text-primary hover:underline">New invite link</button>}
           {c.status === "completed" && <Link href={`/dashboard/review?interview=${interviewId}&candidate=${c.id}`} className="text-primary hover:underline">View evaluation</Link>}
+          <button onClick={erase} className="text-destructive hover:underline">Erase data</button>
         </div>
       </div>
       {link && <p className="text-xs text-green-500 break-all">Copied: {link} (previous link no longer works)</p>}

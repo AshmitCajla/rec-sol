@@ -128,6 +128,8 @@ export interface Candidate {
   resume_skills: string[] | null;
   started_at: string | null;
   completed_at: string | null;
+  invite_expires_at?: string | null;
+  erased_at?: string | null;
 }
 
 export interface Evidence {
@@ -209,7 +211,10 @@ export const api = {
     name: string; email: string; resume_skills: string[]; verified: boolean;
     proctoring_accommodation: boolean; accommodation_notes: string;
   }>) => request<Candidate>(`/api/candidates/${id}`, { method: "PATCH", body: data }),
-  regenerateInvite: (id: string) => request<{ invite_link: string }>(`/api/candidates/${id}/invite`, { method: "POST" }),
+  regenerateInvite: (id: string) =>
+    request<{ invite_link: string; expires_at: string }>(`/api/candidates/${id}/invite`, { method: "POST" }),
+  eraseCandidateData: (id: string, reason: string) =>
+    request<{ status: string; erased_at: string }>(`/api/candidates/${id}/personal-data`, { method: "DELETE", body: { reason } }),
   addCandidateManually: (interviewId: string, data: { name: string; email?: string }) =>
     request<{ candidate_id: string; name: string; email: string; invite_link: string }>(
       `/api/interviews/${interviewId}/candidates/add`, { method: "POST", body: data }),
@@ -237,9 +242,11 @@ export const api = {
   getComparison: (interviewId: string) =>
     request<{
       competencies: Record<string, number>;
+      rubric_version: string | null;
+      warnings: Array<{ code: string; message: string; versions: string[] }>;
       candidates: Array<{
         candidate_id: string; name: string; evaluation_id: string; overall_score: number | null; coverage: number | null;
-        recommendation: string | null; decision: string | null;
+        recommendation: string | null; decision: string | null; rubric_version: string | null; current_rubric: boolean;
         scores: Record<string, { score: number | null; status: string; confidence: string }>;
       }>;
     }>(`/api/interviews/${interviewId}/comparison`),

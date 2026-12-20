@@ -191,9 +191,9 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
             </div>
           )}
           <div className="flex gap-2">
-            {["advance", "hold", "reject"].map((d) => (
-              <button key={d} onClick={() => setDecision(decision === d ? "" : d)}
-                className={`h-8 px-3 rounded-md border text-xs capitalize ${decision === d ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{d}</button>
+            {[["advance", "Advance"], ["hold", "Hold"], ["reject", "Reject"], ["reinterview", "Request another interview"]].map(([d, label]) => (
+              <button key={d} onClick={() => setDecision(decision === d ? "" : d)} aria-pressed={decision === d}
+                className={`h-8 px-3 rounded-md border text-xs ${decision === d ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{label}</button>
             ))}
           </div>
           <textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={3}
@@ -250,8 +250,15 @@ function ReviewContent() {
           <section className="rounded-lg border bg-card overflow-x-auto">
             <div className="p-4 border-b">
               <h2 className="font-semibold">Comparison</h2>
-              <p className="text-xs text-muted-foreground">Every candidate was asked the same core questions. — means not assessed.</p>
+              <p className="text-xs text-muted-foreground">
+                Listed alphabetically, not ranked. Every candidate was asked the same core questions. — means not assessed.
+              </p>
             </div>
+            {comparison.warnings.map((w) => (
+              <div key={w.code} role="alert" className="mx-4 mt-3 rounded-md border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-700 dark:text-yellow-400">
+                {w.message} Rows marked &ldquo;older version&rdquo; used a different blueprint.
+              </div>
+            ))}
             <table className="w-full text-sm">
               <thead className="text-xs text-muted-foreground">
                 <tr className="border-b">
@@ -267,7 +274,10 @@ function ReviewContent() {
                 {comparison.candidates.map((row) => (
                   <tr key={row.candidate_id} onClick={() => setSelected(row.candidate_id)}
                     className={`border-b cursor-pointer hover:bg-muted/40 ${selected === row.candidate_id ? "bg-primary/5" : ""}`}>
-                    <td className="p-3 font-medium">{row.name}</td>
+                    <td className="p-3 font-medium">
+                      {row.name}
+                      {!row.current_rubric && <span className="ml-2 rounded border px-1.5 py-0.5 text-[10px] text-yellow-600">older version</span>}
+                    </td>
                     {competencies.map((c) => (
                       <td key={c} className="p-3 text-center">{row.scores[c]?.score ?? "—"}</td>
                     ))}

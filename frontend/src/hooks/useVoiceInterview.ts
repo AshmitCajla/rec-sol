@@ -183,6 +183,9 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
       wsRef.current = null;
       if (finishedRef.current || e.code === 4401 || e.code === 4409) {
         setConnection(e.code === 4409 ? "replaced" : "closed");
+        if (e.code === 4401 && !finishedRef.current) {
+          setNotice("This interview session is no longer valid. Please open the most recent invitation link from your recruiter.");
+        }
         return;
       }
       if (reconnectsRef.current < MAX_RECONNECTS) {
