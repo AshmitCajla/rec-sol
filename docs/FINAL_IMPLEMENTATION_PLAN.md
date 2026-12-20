@@ -38,7 +38,7 @@ Priority classes:
 ### P0: security and decision integrity
 | # | Defect | Files | Fix | Acceptance test |
 |---|---|---|---|---|
-| 1 | **Candidate sessions can't be revoked.** Regenerating an invite leaves issued session tokens valid for 24 h. Tokens also don't carry the interview. | `auth.py`, `candidates.py`, `interview_ws.py`, `models.py` | Add a `session_epoch` per candidate, embedded in the token (`ep`, `iv`), and check it on every candidate route and the WS. Regenerating or erasing bumps it. | `test_regenerated_invite_revokes_old_sessions`, `test_expired_and_tampered_candidate_tokens_rejected`, `test_token_for_other_interview_rejected` |
+| 1 | ✅ **Candidate sessions can't be revoked.** Regenerating an invite leaves issued session tokens valid for 24 h. Tokens also don't carry the interview. | `auth.py`, `candidates.py`, `interview_ws.py`, `models.py` | Add a `session_epoch` per candidate, embedded in the token (`ep`, `iv`), and check it on every candidate route and the WS. Regenerating or erasing bumps it. | `test_regenerated_invite_revokes_old_sessions`, `test_expired_and_tampered_candidate_tokens_rejected`, `test_token_for_other_interview_rejected` |
 | 2 | **Invites never expire** unless the whole interview expires. | `candidates.py`, `models.py`, `config.py` | `invite_expires_at` (default `INVITE_TTL_DAYS=14`), set on create and regenerate, checked on redemption | `test_expired_invite_rejected` |
 | 3 | **Client-spoofable rate limits.** With `TRUST_PROXY_HEADERS` on, the leftmost `X-Forwarded-For` is used, which the client sets. | `ratelimit.py` | Use the entry appended by our own proxy (`TRUSTED_PROXY_HOPS`, counted from the right) | `test_forwarded_for_uses_proxy_appended_address` |
 | 4 | **Login brute force across IPs.** Only a per-IP limit exists. | `routers/auth.py` | Add a per-account failure limit | `test_login_limited_per_account_across_ips` |
@@ -114,3 +114,35 @@ Priority classes:
 
 ## 6. Progress log
 Updated as each phase lands. Each entry gives the command and its result.
+
+### 2026-12-20: Phase 1 (P0 security and privacy)
+Commits `95dc95c` (backend), `b760a77` (frontend), `7825263` (CI).
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Revocable, interview-scoped candidate sessions (`iv`, `ep`, `jti` claims; epoch check on REST and WS; live socket closed with 4401) | **VERIFIED** | `test_regenerated_invite_revokes_old_link_and_sessions`, `test_token_for_other_interview_rejected`, `test_expired_tampered_and_wrong_type_candidate_tokens_rejected`, `test_every_candidate_route_rejects_other_candidates_token` |
+| 2 | Invite expiry (`INVITE_TTL_DAYS`, 410 on redemption; migration backfills open invites with 14 days) | **VERIFIED** | `test_expired_invite_rejected` |
+| 3 | `X-Forwarded-For` read from the right (`TRUSTED_PROXY_HOPS`) | **VERIFIED** | `test_forwarded_for_uses_proxy_appended_address` |
+| 4 | Per-account login lock across IPs (also applies to unknown emails, so no account enumeration) | **VERIFIED** | `test_login_limited_per_account_across_ips` |
+| 5 | `/api/metrics` requires `METRICS_TOKEN`; returns 404 outside dev/test when unset | **VERIFIED** | `test_metrics_requires_token` |
+| 6 | Comparison flags mixed rubric versions; sorted alphabetically, not ranked | **VERIFIED** (API); IMPLEMENTED (UI warning, not shown in browser because the dev data has one version) | `test_comparison_flags_mixed_rubric_versions` |
+| 7 | Erasure endpoint (admin, org-scoped, audited without PII) and retention job | **VERIFIED** | `test_candidate_erasure_removes_pii_and_revokes_access`, `test_erasure_requires_admin`, `test_retention_purges_only_expired_records`; dry run against the dev DB: 0 records due |
+| 8 | `reinterview` decision; reason mandatory; override and AI recommendation audited | **VERIFIED** (API); button seen in browser | `test_review_decisions_and_override_audit` |
+| — | Two-organisation isolation matrix, 11 reads and 9 writes | **VERIFIED** | `test_full_tenant_isolation_matrix` |
+| — | CI workflow | **IMPLEMENTED, never run**: the repository has no git remote | `.github/workflows/ci.yml` |
+
+Checks:
+- **Mutation check:** disabling the session check and reverting the proxy-IP fix made 4 of the new tests fail; restored, all pass.
+- **Results:**
+  - `venv/bin/pytest -q`: 43 passed
+  - `alembic check`: clean
+  - migration downgrade then upgrade of `010664ddd3cf`, re-run as a no-op: OK
+  - frontend `tsc`, `eslint`, `next build`: clean
+- **Dev DB:** backed up to `~/recsol-backups/recsol-pre-p0-202612201023.dump`, then upgraded. 3 candidates and 13 messages before and after.
+
+**Behaviour change on deploy:** candidate session tokens issued before this release lack the new claims and are rejected. Candidates just reopen their invite link, which issues a new token. Invite links themselves keep working.
+
+**Not done in Phase 1:**
+- Postgres row-level security: evaluated, not enabled. Every query already filters by org and is covered by the isolation matrix. RLS would need a per-request `SET app.org_id` on pooled connections, which interacts with PgBouncer transaction mode. Revisit together with PgBouncer.
+- Recruiter refresh-token revocation.
+- Moving recruiter tokens out of `localStorage`.

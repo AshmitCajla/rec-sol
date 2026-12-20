@@ -12,11 +12,11 @@ Kept current with each change. If something isn't listed here or in the test sui
 ## Security
 - **Rotate the Groq and OpenRouter keys.** They were pasted into an AI chat transcript (never committed to git). Only the account owner can rotate them.
 - Recruiter tokens are kept in `localStorage`, so they're readable by any XSS. Moving to httpOnly cookies is a follow-up.
-- There is no refresh-token revocation list. Deactivating a user blocks refresh, but an access token stays valid for up to 30 minutes.
-- Tenant isolation is enforced in application queries, and tests cover every recruiter route. Postgres row-level security is **not** enabled.
-- `/api/metrics` is unauthenticated; keep it internal.
+- There is no refresh-token revocation list for **recruiters**. Deactivating a user blocks refresh, but an access token stays valid for up to 30 minutes. Candidate sessions *are* revocable: a new invite or an erasure revokes them immediately.
+- Tenant isolation is enforced in application queries and covered by a two-organisation test matrix (`test_full_tenant_isolation_matrix`). Postgres row-level security is **not** enabled: it needs per-request session variables, which conflict with PgBouncer transaction pooling.
 - Any self-registered user becomes admin of a **new** organization. There is no invitation to join an existing organization yet.
-- No data retention job: resumes, transcripts and proctoring events are kept indefinitely. Set a retention policy and deletion job before handling real candidate data, which may be required by law, e.g. DPDP or GDPR.
+- Retention and erasure exist (`docs/DATA_PRIVACY.md`), but purged data stays in database backups until they rotate, and no legal review has been done. No DPDP or GDPR compliance is claimed.
+- The CI workflow exists but has never run: the repository has no git remote.
 
 ## Product
 - Resume parsing handles text PDFs only (no OCR for scans). DOCX is not supported.

@@ -5,6 +5,7 @@
 | Process | Command | Scale |
 |---|---|---|
 | Web/API + WebSocket | `uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-ping-interval 30 --ws-ping-timeout 30` | Horizontally, behind a load balancer that supports WebSockets. Stateless: any instance can serve any candidate. |
+| Retention job | `python -m app.workers.retention`, daily (cron) | 1 scheduled run. Use `--dry-run` to preview. |
 | Evaluation worker | `python -m app.workers.evaluation_worker` | 1+ instances. Separate from web, so long evaluations never block interview turns. |
 | PostgreSQL 16 | managed | Use PgBouncer (transaction mode) once more than a few instances run. |
 | Redis 7 | managed | **Required outside development.** Holds the session registry, global caps, locks, LLM limiter, rate limits and evaluation queue. |
@@ -25,7 +26,10 @@
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Per process. Budget: `instances × (pool + overflow) + workers × (pool + overflow) < Postgres max_connections` (or PgBouncer's client limit). |
 | `DB_DISABLE_PREPARED_STATEMENTS=true` | Required behind PgBouncer in transaction mode. |
 | `REDIS_MAX_CONNECTIONS` | Per process (default 50). |
-| `TRUST_PROXY_HEADERS=true` | Only behind a proxy you control. Rate limits then key on `X-Forwarded-For`. |
+| `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_HOPS` | Only behind proxies you operate. The client IP is read `TRUSTED_PROXY_HOPS` entries from the **right** of `X-Forwarded-For`, so client-supplied entries are ignored. |
+| `METRICS_TOKEN` | Bearer token for `/api/metrics`. When unset, the endpoint returns 404 outside development and test. |
+| `INVITE_TTL_DAYS`, `CANDIDATE_TOKEN_HOURS`, `LOGIN_FAILURES_PER_ACCOUNT` | Invite lifetime (default 14), candidate session lifetime (default 24), and failed logins allowed per account per 15 min (default 10). |
+| `RETENTION_RESUME_DAYS`, `RETENTION_TRANSCRIPT_DAYS`, `RETENTION_PROCTORING_DAYS` | See `docs/DATA_PRIVACY.md`. `0` disables a category. |
 
 ## Migrations
 
@@ -39,6 +43,11 @@ venv/bin/alembic check        # must print "No new upgrade operations detected"
 ```
 
 Run migrations **once per deploy, before new web instances start**: a release command on Render, or a one-off job. Don't run them from every instance at boot.
+
+### Migration `010664ddd3cf` (P0 security)
+- Adds `candidates.invite_expires_at`, `session_epoch` and `erased_at`. It is purely additive, and no data is removed.
+- Open invites (PENDING or IN_PROGRESS) get `invite_expires_at = now() + 14 days`.
+- Candidate session tokens issued before this release are rejected. Candidates reopen their invite link to get a new one.
 
 ### Migration `97a3a428fbe7` (this audit)
 
@@ -62,7 +71,7 @@ Free Render web services sleep when idle and allow one instance. That's fine for
 
 - `GET /api/health`: liveness only.
 - `GET /api/ready`: DB and Redis reachable (returns 503 otherwise). Route traffic on this.
-- `GET /api/metrics`: connected sessions (global), LLM slots in use and capacity, evaluation queue depth, DB pool usage. **Unauthenticated:** keep it off the public internet, or put it behind your proxy's auth.
+- `GET /api/metrics`: connected sessions (global), LLM slots in use and capacity, evaluation queue depth, DB pool usage. Requires `Authorization: Bearer $METRICS_TOKEN`.
 
 ## Local development
 
