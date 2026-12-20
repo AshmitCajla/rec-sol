@@ -1,188 +1,173 @@
 import asyncio
-import json
-import uuid
 import base64
+import json
 import logging
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+import uuid
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
 from sqlalchemy import select
+from app.auth import candidate_id_from_token
 from app.database import async_session
-from app.models import Conversation, Candidate, ConversationState
-from app.services.ai_interviewer import interview_engine
-from app.services.evaluation_service import evaluation_engine
-from app.services.stt_service import stt_service
+from app.models import Candidate, Conversation, Interview
+from app.services.ai_interviewer import interview_engine, InterviewError, TurnResult
+from app.services.eval_queue import enqueue_evaluation
+from app.services.llm_service import ProviderBusy, LLMUnavailable
+from app.services.sessions import sessions, LockBusy
+from app.services.stt_service import stt_service, STTUnavailable
 from app.services.tts_service import tts_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-MAX_CONNECTIONS = 20000
-active_connections: dict[str, WebSocket] = {}
-connection_locks: dict[str, asyncio.Lock] = {}
+AUTH_TIMEOUT = 10
+IDLE_TIMEOUT = 75  # clients ping every 20s
+MAX_AUDIO_B64 = 14 * 1024 * 1024  # ~10MB of audio
+MAX_TEXT_CHARS = 8000
 
-HEARTBEAT_TIMEOUT = 120
-MAX_AUDIO_SIZE = 10 * 1024 * 1024
+
+def required_signals(mode: str, accommodated: bool) -> set[str]:
+    if accommodated or mode == "off":
+        return set()
+    return {"camera", "screen"} if mode == "strict" else {"camera"}
+
+
+async def _send_turn(ws: WebSocket, result: TurnResult, turn_id: str | None = None) -> None:
+    audio = await tts_service.synthesize(result.text)
+    await ws.send_json({
+        "type": "interviewer_message", "text": result.text, "state": result.state, "kind": result.kind,
+        "competency": result.competency, "turn_id": turn_id, "replayed": result.replayed,
+        "audio": base64.b64encode(audio).decode() if audio else None,
+    })
+    if result.completed:
+        await ws.send_json({"type": "interview_complete"})
 
 
 @router.websocket("/ws/interview/{candidate_id}")
 async def interview_websocket(websocket: WebSocket, candidate_id: str):
-    if len(active_connections) >= MAX_CONNECTIONS:
-        await websocket.close(code=1013, reason="Server at capacity")
+    await websocket.accept()
+    try:
+        cid = uuid.UUID(candidate_id)
+        first = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=AUTH_TIMEOUT))
+        if first.get("type") != "auth" or candidate_id_from_token(first.get("token", "")) != cid:
+            raise HTTPException(403)
+    except (ValueError, asyncio.TimeoutError, HTTPException, WebSocketDisconnect, json.JSONDecodeError):
+        await websocket.close(code=4401, reason="Unauthorized")
         return
 
-    await websocket.accept()
-    cid = uuid.UUID(candidate_id)
-    active_connections[candidate_id] = websocket
-    connection_locks[candidate_id] = asyncio.Lock()
+    async with async_session() as db:
+        row = (await db.execute(
+            select(Candidate, Conversation, Interview)
+            .join(Conversation, Conversation.candidate_id == Candidate.id)
+            .join(Interview, Interview.id == Candidate.interview_id)
+            .where(Candidate.id == cid)
+        )).first()
+    if row is None:
+        await websocket.close(code=4404, reason="Candidate not found")
+        return
+    candidate, conv, interview = row
+    required = required_signals(interview.proctoring_mode, candidate.proctoring_accommodation)
+
+    conn_id = uuid.uuid4().hex
+    if not await sessions.register(cid, conn_id):
+        await websocket.send_json({"type": "error", "code": "capacity", "message": "Server is at capacity, please retry shortly."})
+        await websocket.close(code=1013, reason="At capacity")
+        return
+
+    await websocket.send_json({
+        "type": "connected", "state": conv.state.value, "paused_reason": conv.paused_reason,
+        "required_signals": sorted(required), "voice": {"stt": stt_service.available, "tts": tts_service.available},
+    })
 
     try:
-        async with async_session() as db:
-            candidate = await db.execute(select(Candidate).where(Candidate.id == cid))
-            candidate = candidate.scalar_one_or_none()
-            if not candidate:
-                await websocket.send_json({"type": "error", "message": "Candidate not found"})
-                await websocket.close()
-                return
-
-            conv = await db.execute(select(Conversation).where(Conversation.candidate_id == cid))
-            conv = conv.scalar_one_or_none()
-
-            await websocket.send_json({
-                "type": "connected",
-                "state": conv.state.value if conv else "unknown",
-                "candidate_id": candidate_id,
-            })
-
         while True:
             try:
-                raw = await asyncio.wait_for(
-                    websocket.receive_text(),
-                    timeout=HEARTBEAT_TIMEOUT,
-                )
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=IDLE_TIMEOUT)
             except asyncio.TimeoutError:
-                await websocket.send_json({"type": "ping"})
-                try:
-                    raw = await asyncio.wait_for(websocket.receive_text(), timeout=10)
-                except (asyncio.TimeoutError, WebSocketDisconnect):
-                    logger.info(f"Heartbeat timeout for {candidate_id}")
-                    break
-
-            data = json.loads(raw)
+                await websocket.close(code=4408, reason="Idle timeout")
+                break
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
             msg_type = data.get("type")
+
+            if not await sessions.touch(cid, conn_id):
+                await websocket.send_json({"type": "session_replaced"})
+                await websocket.close(code=4409, reason="Session opened elsewhere")
+                break
 
             if msg_type == "ping":
                 await websocket.send_json({"type": "pong"})
                 continue
 
-            if msg_type == "pong":
-                continue
+            try:
+                if msg_type == "proctoring_signal":
+                    missing = sorted(s for s in required if not data.get(s, False))
+                    state = await interview_engine.set_pause(cid, f"missing:{','.join(missing)}" if missing else None)
+                    await websocket.send_json({"type": "paused" if missing else "resumed", "missing": missing, "state": state})
+                    continue
 
-            lock = connection_locks.get(candidate_id)
-            if not lock:
-                break
-
-            async with lock:
                 if msg_type == "start_interview":
-                    async with async_session() as db:
-                        response = await interview_engine.start_interview(cid, db)
-                        await db.commit()
-                        audio_data = await tts_service.synthesize(response)
-                        await websocket.send_json({
-                            "type": "interviewer_message",
-                            "text": response,
-                            "audio": base64.b64encode(audio_data).decode() if audio_data else None,
-                        })
+                    async with sessions.candidate_lock(cid):
+                        result = await interview_engine.start(cid)
+                    await _send_turn(websocket, result)
 
                 elif msg_type == "candidate_answer":
-                    text = data.get("text", "")
+                    try:
+                        turn_id = uuid.UUID(str(data.get("turn_id")))
+                    except ValueError:
+                        await websocket.send_json({"type": "error", "code": "bad_turn", "message": "turn_id must be a UUID"})
+                        continue
+                    text = (data.get("text") or "").strip()[:MAX_TEXT_CHARS]
                     audio_b64 = data.get("audio")
-                    turn_id = data.get("turn_id", str(uuid.uuid4()))
-
                     if audio_b64 and not text:
-                        if len(audio_b64) > MAX_AUDIO_SIZE:
-                            await websocket.send_json({"type": "error", "message": "Audio too large."})
+                        if len(audio_b64) > MAX_AUDIO_B64:
+                            await websocket.send_json({"type": "error", "code": "audio_too_large", "turn_id": str(turn_id),
+                                                       "message": "Recording is too long."})
                             continue
                         try:
-                            audio_bytes = base64.b64decode(audio_b64)
-                            text = await stt_service.transcribe(audio_bytes)
-                        except Exception as e:
-                            logger.error(f"STT failed: {e}")
-                            await websocket.send_json({"type": "error", "message": "Speech recognition failed. Please try again."})
+                            text = await stt_service.transcribe(base64.b64decode(audio_b64), data.get("mime", "audio/webm"))
+                        except STTUnavailable as e:
+                            await websocket.send_json({"type": "error", "code": "stt_unavailable", "turn_id": str(turn_id),
+                                                       "message": str(e)})
                             continue
-
-                    if not text.strip():
-                        await websocket.send_json({"type": "error", "message": "Could not understand audio. Please try again."})
+                        await websocket.send_json({"type": "transcription", "text": text, "turn_id": str(turn_id)})
+                    if not text:
+                        await websocket.send_json({"type": "error", "code": "empty_answer", "turn_id": str(turn_id),
+                                                   "message": "We didn't catch an answer. Please try again."})
                         continue
 
-                    await websocket.send_json({"type": "transcription", "text": text, "turn_id": turn_id})
-                    await websocket.send_json({"type": "processing"})
-
-                    async with async_session() as db:
-                        response = await interview_engine.process_answer(cid, text, db)
-                        await db.commit()
-
-                        conv = await db.execute(select(Conversation).where(Conversation.candidate_id == cid))
-                        conv = conv.scalar_one_or_none()
-
-                        audio_data = await tts_service.synthesize(response)
-                        await websocket.send_json({
-                            "type": "interviewer_message",
-                            "text": response,
-                            "audio": base64.b64encode(audio_data).decode() if audio_data else None,
-                            "state": conv.state.value if conv else "unknown",
-                        })
-
-                        if conv and conv.state == ConversationState.COMPLETED:
-                            await websocket.send_json({"type": "generating_evaluation"})
-                            evaluation = await evaluation_engine.generate_evaluation(cid, db)
-                            await db.commit()
-                            await websocket.send_json({
-                                "type": "interview_complete",
-                                "evaluation_id": str(evaluation.id),
-                            })
+                    await websocket.send_json({"type": "processing", "turn_id": str(turn_id)})
+                    async with sessions.candidate_lock(cid):
+                        result = await interview_engine.answer(cid, text, turn_id)
+                    await _send_turn(websocket, result, str(turn_id))
+                    if result.completed and not result.replayed:
+                        await enqueue_evaluation(cid)
 
                 elif msg_type == "end_interview":
-                    async with async_session() as db:
-                        conv = await db.execute(select(Conversation).where(Conversation.candidate_id == cid))
-                        conv = conv.scalar_one_or_none()
-                        if conv and conv.state != ConversationState.COMPLETED:
-                            candidate = await db.execute(select(Candidate).where(Candidate.id == cid))
-                            candidate = candidate.scalar_one()
-                            from app.models import Interview, CandidateStatus, MessageRole, Message
-                            from datetime import datetime, timezone
-                            interview = await db.execute(select(Interview).where(Interview.id == candidate.interview_id))
-                            interview = interview.scalar_one()
+                    async with sessions.candidate_lock(cid):
+                        result = await interview_engine.end(cid)
+                    await _send_turn(websocket, result)
+                    await enqueue_evaluation(cid)
 
-                            closing = "Thank you for your time today. The interview has been concluded."
-                            conv.last_sequence_number = (conv.last_sequence_number or 0) + 1
-                            msg = Message(
-                                conversation_id=conv.id, role=MessageRole.INTERVIEWER,
-                                content=closing, sequence_number=conv.last_sequence_number,
-                            )
-                            db.add(msg)
-                            conv.state = ConversationState.COMPLETED
-                            candidate.status = CandidateStatus.COMPLETED
-                            candidate.completed_at = datetime.now(timezone.utc)
-
-                            await db.commit()
-
-                            await websocket.send_json({"type": "generating_evaluation"})
-                            evaluation = await evaluation_engine.generate_evaluation(cid, db)
-                            await db.commit()
-                            await websocket.send_json({
-                                "type": "interview_complete",
-                                "evaluation_id": str(evaluation.id),
-                            })
+            except ProviderBusy:
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "retry_after": 3,
+                                           "message": "High demand right now. Retrying your answer automatically..."})
+            except LLMUnavailable:
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "retry_after": 10,
+                                           "message": "The interviewer is temporarily unavailable. Retrying..."})
+            except LockBusy:
+                await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "retry_after": 2,
+                                           "message": "Still processing your previous answer..."})
+            except InterviewError as e:
+                await websocket.send_json({"type": "error", "code": e.code, "message": str(e), "turn_id": data.get("turn_id")})
 
     except WebSocketDisconnect:
-        logger.info(f"Client {candidate_id} disconnected")
-        async with async_session() as db:
-            conv = await db.execute(select(Conversation).where(Conversation.candidate_id == cid))
-            conv = conv.scalar_one_or_none()
-            if conv and conv.state not in (ConversationState.COMPLETED, ConversationState.PAUSED):
-                conv.state = ConversationState.PAUSED
-                await db.commit()
-    except Exception as e:
-        logger.error(f"WebSocket error for {candidate_id}: {e}")
+        pass
+    except Exception:
+        logger.exception(f"WebSocket error for {cid}")
     finally:
-        active_connections.pop(candidate_id, None)
-        connection_locks.pop(candidate_id, None)
+        if await sessions.unregister(cid, conn_id):
+            try:
+                await interview_engine.mark_disconnected(cid)
+            except Exception:
+                logger.exception(f"Failed to mark {cid} disconnected")

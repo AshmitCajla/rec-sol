@@ -1,13 +1,21 @@
 import asyncio
 import json
 import logging
+import re
 import time
 import httpx
 from groq import AsyncGroq
 from pydantic import BaseModel, ValidationError
 from app.config import get_settings
+from app.services.limiter import DistributedLimiter, ProviderBusy
 
 logger = logging.getLogger(__name__)
+
+__all__ = ["llm_gateway", "LLMResponse", "ProviderBusy", "LLMUnavailable"]
+
+
+class LLMUnavailable(Exception):
+    pass
 
 
 class LLMResponse:
@@ -22,110 +30,128 @@ class LLMGateway:
         self.settings = get_settings()
         self._groq_client = None
         self._http_client: httpx.AsyncClient | None = None
-        self._groq_healthy = True
-        self._openrouter_healthy = True
-        self._groq_unhealthy_until = 0.0
-        self._openrouter_unhealthy_until = 0.0
+        self._unhealthy_until = {"groq": 0.0, "openrouter": 0.0}
+        self.limiter = DistributedLimiter("llm", self.settings.llm_max_concurrency)
 
     @property
     def groq_client(self):
         if self._groq_client is None and self.settings.groq_api_key:
-            self._groq_client = AsyncGroq(api_key=self.settings.groq_api_key)
+            self._groq_client = AsyncGroq(api_key=self.settings.groq_api_key,
+                                          timeout=self.settings.llm_request_timeout_seconds, max_retries=0)
         return self._groq_client
 
     @property
     def http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(timeout=30)
+            self._http_client = httpx.AsyncClient(timeout=self.settings.llm_request_timeout_seconds)
         return self._http_client
 
-    async def _call_groq(self, messages: list[dict], temperature: float = 0.7) -> LLMResponse:
-        if time.monotonic() < self._groq_unhealthy_until or not self.groq_client:
-            raise Exception("Groq unavailable")
+    def _available(self, provider: str) -> bool:
+        return time.monotonic() >= self._unhealthy_until[provider]
 
-        try:
-            response = await self.groq_client.chat.completions.create(
-                model=self.settings.groq_model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=2048,
-            )
-            self._groq_healthy = True
-            return LLMResponse(
-                content=response.choices[0].message.content,
-                provider="groq",
-                model=self.settings.groq_model,
-            )
-        except Exception as e:
-            logger.warning(f"Groq call failed: {e}")
-            self._groq_healthy = False
-            self._groq_unhealthy_until = time.monotonic() + 30
-            raise
+    def _trip(self, provider: str, seconds: float = 30) -> None:
+        self._unhealthy_until[provider] = time.monotonic() + seconds
 
-    async def _call_openrouter(self, messages: list[dict], temperature: float = 0.7) -> LLMResponse:
-        if time.monotonic() < self._openrouter_unhealthy_until or not self.settings.openrouter_api_key:
-            raise Exception("OpenRouter unavailable")
+    async def _call_groq(self, messages, temperature) -> LLMResponse:
+        response = await self.groq_client.chat.completions.create(
+            model=self.settings.groq_model, messages=messages, temperature=temperature, max_tokens=2048,
+        )
+        return LLMResponse(response.choices[0].message.content or "", "groq", self.settings.groq_model)
 
-        try:
-            response = await self.http_client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.settings.openrouter_api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": self.settings.openrouter_model,
-                    "messages": messages,
-                    "temperature": temperature,
-                    "max_tokens": 2048,
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
-            self._openrouter_healthy = True
-            return LLMResponse(
-                content=data["choices"][0]["message"]["content"],
-                provider="openrouter",
-                model=self.settings.openrouter_model,
-            )
-        except Exception as e:
-            logger.warning(f"OpenRouter call failed: {e}")
-            self._openrouter_healthy = False
-            self._openrouter_unhealthy_until = time.monotonic() + 30
-            raise
+    async def _call_openrouter(self, messages, temperature) -> LLMResponse:
+        response = await self.http_client.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {self.settings.openrouter_api_key}"},
+            json={"model": self.settings.openrouter_model, "messages": messages,
+                  "temperature": temperature, "max_tokens": 2048},
+        )
+        response.raise_for_status()
+        data = response.json()
+        return LLMResponse(data["choices"][0]["message"]["content"] or "", "openrouter", self.settings.openrouter_model)
 
-    async def call(self, messages: list[dict], temperature: float = 0.7) -> LLMResponse:
-        try:
-            return await self._call_groq(messages, temperature)
-        except Exception:
-            logger.info("Falling back to OpenRouter")
-        try:
-            return await self._call_openrouter(messages, temperature)
-        except Exception:
-            raise Exception("All LLM providers unavailable")
+    async def _call_mock(self, messages, schema: type[BaseModel] | None) -> LLMResponse:
+        if self.settings.llm_mock_latency_ms:
+            await asyncio.sleep(self.settings.llm_mock_latency_ms / 1000)
+        content = json.dumps(_mock_structured(schema, messages)) if schema else _mock_text(messages)
+        return LLMResponse(content, "mock", "mock-1")
+
+    async def call(self, messages: list[dict], temperature: float = 0.7,
+                   _schema: type[BaseModel] | None = None) -> LLMResponse:
+        """Raises ProviderBusy when global capacity is exhausted, LLMUnavailable when every provider fails."""
+        async with self.limiter.slot(self.settings.llm_queue_timeout_seconds):
+            if self.settings.llm_provider == "mock":
+                return await self._call_mock(messages, _schema)
+            attempts = []
+            if self.groq_client and self._available("groq"):
+                attempts.append(("groq", self._call_groq))
+            if self.settings.openrouter_api_key and self._available("openrouter"):
+                attempts.append(("openrouter", self._call_openrouter))
+            for name, fn in attempts:
+                try:
+                    return await fn(messages, temperature)
+                except Exception as e:
+                    status = getattr(getattr(e, "response", None), "status_code", None) or getattr(e, "status_code", None)
+                    logger.warning(f"{name} call failed ({status}): {e}")
+                    self._trip(name, 60 if status == 429 else 30)
+            raise LLMUnavailable("All LLM providers unavailable")
 
     async def call_structured(
-        self, messages: list[dict], schema: type[BaseModel], temperature: float = 0.3, retries: int = 2
+        self, messages: list[dict], schema: type[BaseModel], temperature: float = 0.3, retries: int = 1
     ) -> tuple[BaseModel, LLMResponse]:
-        schema_json = schema.model_json_schema()
-        messages = messages.copy()
+        messages = [dict(m) for m in messages]
         messages[-1]["content"] += (
-            f"\n\nRespond with valid JSON matching this schema:\n{json.dumps(schema_json, indent=2)}"
-            "\n\nReturn ONLY valid JSON, no other text."
+            f"\n\nRespond with valid JSON matching this schema:\n{json.dumps(schema.model_json_schema())}"
+            "\nReturn ONLY the JSON object."
         )
-
+        last_error = None
         for attempt in range(retries + 1):
-            response = await self.call(messages, temperature)
+            response = await self.call(messages, temperature, _schema=schema)
             try:
-                content = response.content.strip()
-                if content.startswith("```"):
-                    content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-                parsed = schema.model_validate_json(content)
-                return parsed, response
-            except (ValidationError, json.JSONDecodeError) as e:
-                logger.warning(f"Structured output validation failed (attempt {attempt + 1}): {e}")
-                if attempt == retries:
-                    raise ValueError(f"Failed to get valid structured output after {retries + 1} attempts: {e}")
+                return schema.model_validate_json(_extract_json(response.content)), response
+            except (ValidationError, json.JSONDecodeError, ValueError) as e:
+                last_error = e
+                logger.warning(f"Structured output invalid (attempt {attempt + 1}): {e}")
+        raise ValueError(f"Invalid structured output after {retries + 1} attempts: {last_error}")
+
+
+def _extract_json(content: str) -> str:
+    content = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
+    if content.startswith("```"):
+        content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    start, end = content.find("{"), content.rfind("}")
+    if start == -1 or end == -1:
+        raise ValueError("No JSON object in response")
+    return content[start:end + 1]
+
+
+def _mock_text(messages) -> str:
+    system = messages[0]["content"] if messages else ""
+    m = re.search(r"QUESTION TO ASK:\s*(.+)", system)
+    return m.group(1).strip() if m else "Could you tell me more about that?"
+
+
+def _mock_structured(schema, messages) -> dict:
+    """Deterministic outputs for tests/load tests. Evaluation quotes are real candidate text."""
+    name = schema.__name__
+    prompt = "\n".join(m["content"] for m in messages)
+    if name == "LLMAnswerAnalysis":
+        return {"quality": "partial", "concepts_demonstrated": [], "concepts_missing": [],
+                "should_follow_up": False, "follow_up_question": None, "reasoning": "mock"}
+    if name == "LLMFullEvaluation":
+        answers = {}
+        for comp, text in re.findall(r"^CANDIDATE \[([a-z_]+)\]: (.+)$", prompt, flags=re.M):
+            answers.setdefault(comp, text)
+        comps = re.findall(r"^- ([a-z_]+): \d+%", prompt, flags=re.M)
+        return {"summary": "mock evaluation", "competency_scores": [
+            {"competency": c, "assessed": c in answers, "score": 4 if c in answers else None,
+             "evidence_quotes": [answers[c][:60]] if c in answers else [], "expected_elements": [],
+             "missing_concepts": [], "explanation": "mock", "confidence": "medium"} for c in comps]}
+    if name == "ParsedResume":
+        first = prompt.split("<resume>")[-1].strip().splitlines()
+        return {"name": first[0][:80] if first else "Unknown", "email": "", "skills": ["python"], "experience": []}
+    if name == "_GeneratedBlueprint":
+        raise ValueError("mock: use template")
+    return {}
 
 
 llm_gateway = LLMGateway()

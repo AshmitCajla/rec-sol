@@ -17,9 +17,13 @@ class TTSService:
             self._client = httpx.AsyncClient(timeout=30)
         return self._client
 
+    @property
+    def available(self) -> bool:
+        return bool(self.settings.gnani_api_key)
+
     async def synthesize(self, text: str, language: str = "en") -> bytes | None:
-        if not self.settings.gnani_api_key:
-            logger.warning("Gnani API key not configured, TTS unavailable")
+        """Returns None when unavailable; the browser then falls back to Web Speech TTS. UNVERIFIED adapter."""
+        if not self.available:
             return None
 
         try:
