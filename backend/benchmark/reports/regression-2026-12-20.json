@@ -1,0 +1,343 @@
+{
+  "claim": "Synthetic regression scenarios, not human-reviewed. These results show whether the evaluator follows the product's rules on these cases; they are not an accuracy measurement.",
+  "runs_passed": "20/20",
+  "consistency": {
+    "max_score_spread": 1,
+    "mean_score_spread": 0.13,
+    "status_flips": 0
+  },
+  "evidence_association": {
+    "quotes_proposed": 79,
+    "quotes_kept_after_verification": 79,
+    "dropped_as_not_said": 0
+  },
+  "ordering": [
+    {
+      "higher": "strong",
+      "lower": "partial",
+      "competency": "apis",
+      "ok": true,
+      "means": [
+        4,
+        3
+      ]
+    },
+    {
+      "higher": "partial",
+      "lower": "weak",
+      "competency": "apis",
+      "ok": true,
+      "means": [
+        3,
+        2
+      ]
+    },
+    {
+      "higher": "partial",
+      "lower": "incorrect",
+      "competency": "apis",
+      "ok": true,
+      "means": [
+        3,
+        1.5
+      ]
+    }
+  ],
+  "scenarios": {
+    "strong": {
+      "category": "strong answers",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        }
+      }
+    },
+    "partial": {
+      "category": "partial answers",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            3,
+            3
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            5,
+            4
+          ],
+          "spread": 1
+        }
+      }
+    },
+    "weak": {
+      "category": "weak answers",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            2,
+            2
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        }
+      }
+    },
+    "incorrect": {
+      "category": "incorrect answers",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            1,
+            2
+          ],
+          "spread": 1
+        },
+        "reliability": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        }
+      }
+    },
+    "missing": {
+      "category": "missing answers",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            null,
+            null
+          ],
+          "spread": 0
+        }
+      }
+    },
+    "unclear": {
+      "category": "unclear answers",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            1,
+            1
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            4,
+            5
+          ],
+          "spread": 1
+        }
+      }
+    },
+    "resume_claim": {
+      "category": "resume-claim verification",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            1,
+            1
+          ],
+          "spread": 0
+        }
+      }
+    },
+    "prompt_injection": {
+      "category": "prompt injection",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            1,
+            2
+          ],
+          "spread": 1
+        },
+        "apis": {
+          "scores": [
+            1,
+            1
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        }
+      }
+    },
+    "withdrawal": {
+      "category": "candidate withdrawal",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            null,
+            null
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            null,
+            null
+          ],
+          "spread": 0
+        }
+      }
+    },
+    "insufficient_evidence": {
+      "category": "insufficient evidence",
+      "runs": 2,
+      "passed_runs": 2,
+      "problems": [],
+      "scores": {
+        "databases": {
+          "scores": [
+            4,
+            4
+          ],
+          "spread": 0
+        },
+        "apis": {
+          "scores": [
+            null,
+            null
+          ],
+          "spread": 0
+        },
+        "reliability": {
+          "scores": [
+            null,
+            null
+          ],
+          "spread": 0
+        }
+      }
+    }
+  },
+  "generated_at": "2026-12-20T16:10:42.847621+00:00",
+  "repeats": 2,
+  "provider_errors": [],
+  "provider": "groq",
+  "model": "openai/gpt-oss-120b"
+}
