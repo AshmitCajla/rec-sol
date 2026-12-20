@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, type Interview } from "@/lib/api";
+import { api, type Interview, type DashboardSummary, type DashboardPerson, type Stage } from "@/lib/api";
 
 interface User {
   id: string;
@@ -12,30 +12,93 @@ interface User {
   role: string;
 }
 
+const REC: Record<string, { label: string; cls: string; dot: string }> = {
+  strong_advance: { label: "Strong advance", cls: "bg-emerald-500/15 text-emerald-400 ring-emerald-500/30", dot: "bg-emerald-400" },
+  advance: { label: "Advance", cls: "bg-green-500/15 text-green-400 ring-green-500/30", dot: "bg-green-400" },
+  borderline: { label: "Borderline", cls: "bg-amber-500/15 text-amber-400 ring-amber-500/30", dot: "bg-amber-400" },
+  reject: { label: "Reject", cls: "bg-red-500/15 text-red-400 ring-red-500/30", dot: "bg-red-400" },
+  insufficient_data: { label: "Insufficient evidence", cls: "bg-zinc-500/15 text-zinc-400 ring-zinc-500/30", dot: "bg-zinc-400" },
+};
+
+// Funnel buckets, in pipeline order.
+const FUNNEL: Array<{ key: string; label: string; stages: Stage[]; color: string }> = [
+  { key: "sourced", label: "Sourced", stages: ["needs_review", "reviewed"], color: "bg-zinc-500" },
+  { key: "invited", label: "Invited", stages: ["invited", "scheduled"], color: "bg-sky-500" },
+  { key: "live", label: "Interviewing", stages: ["in_progress"], color: "bg-violet-500" },
+  { key: "review", label: "Awaiting decision", stages: ["completed", "evaluated"], color: "bg-amber-500" },
+  { key: "decided", label: "Decided", stages: ["advanced", "hold", "rejected"], color: "bg-emerald-500" },
+];
+
+type Filter = "all" | "open" | "draft" | "closed";
+
+function timeAgo(iso: string | null): string {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+function greeting(): string {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+}
+
+function RecBadge({ rec }: { rec: string | null }) {
+  if (!rec) return <span className="text-xs text-muted-foreground">Evaluating…</span>;
+  const r = REC[rec] ?? REC.insufficient_data;
+  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${r.cls}`}>{r.label}</span>;
+}
+
+function interviewState(i: Interview): { label: string; cls: string; filter: Filter } {
+  if (i.blueprint_status === "completed") return { label: "Closed", cls: "bg-zinc-500/15 text-zinc-400", filter: "closed" };
+  if (i.blueprint_status === "draft") return { label: "Draft", cls: "bg-amber-500/15 text-amber-400", filter: "draft" };
+  return { label: "Open", cls: "bg-green-500/15 text-green-400", filter: "open" };
+}
+
+function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  return <div className={`rounded-xl border border-border/60 bg-card ${className}`}>{children}</div>;
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [interviews, setInterviews] = useState<Interview[]>([]);
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
-    const token = localStorage.getItem("access_token");
-    if (!token) {
+    if (!localStorage.getItem("access_token")) {
       router.push("/login");
       return;
     }
-    Promise.all([api.me(), api.listInterviews()])
-      .then(([userData, interviewData]) => {
-        setUser(userData);
-        setInterviews(interviewData);
+    Promise.all([api.me(), api.listInterviews(), api.dashboard().catch(() => null)])
+      .then(([u, list, s]) => {
+        setUser(u);
+        setInterviews(list);
+        setSummary(s);
       })
       .catch(() => router.push("/login"))
       .finally(() => setLoading(false));
   }, [router]);
 
-  const totalCandidates = interviews.reduce((sum, i) => sum + i.candidate_count, 0);
-  const completedCandidates = interviews.reduce((sum, i) => sum + i.completed_count, 0);
-  const activeInterviews = interviews.filter((i) => i.status === "active").length;
+  const stages = summary?.stages ?? {};
+  const count = (keys: Stage[]) => keys.reduce((n, k) => n + (stages[k] ?? 0), 0);
+  const funnel = FUNNEL.map((f) => ({ ...f, n: count(f.stages) }));
+  const funnelTotal = funnel.reduce((n, f) => n + f.n, 0);
+  const openRoles = interviews.filter((i) => i.blueprint_status === "approved" || i.blueprint_status === "active").length;
+  const awaiting = summary?.awaiting_decision_total ?? 0;
+  const setup = interviews.filter((i) => i.blueprint_status === "draft" || i.blueprint_has_draft_changes);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return interviews.filter((i) =>
+      (filter === "all" || interviewState(i).filter === filter) &&
+      (!q || `${i.title} ${i.role} ${i.company ?? ""}`.toLowerCase().includes(q)));
+  }, [interviews, filter, query]);
 
   const handleLogout = () => {
     localStorage.removeItem("access_token");
@@ -45,136 +108,334 @@ export default function DashboardPage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <div className="animate-pulse text-muted-foreground">Loading dashboard...</div>
+      <div className="min-h-screen bg-background">
+        <div className="max-w-7xl mx-auto px-6 py-10 space-y-6 animate-pulse">
+          <div className="h-8 w-64 rounded bg-muted" />
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">{[0, 1, 2, 3].map((i) => <div key={i} className="h-28 rounded-xl bg-muted" />)}</div>
+          <div className="h-64 rounded-xl bg-muted" />
+        </div>
       </div>
     );
   }
 
+  const initials = (user?.name ?? "?").split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+  const firstName = user?.name?.split(" ")[0] ?? "";
+
   return (
     <div className="min-h-screen bg-background">
-      <nav className="border-b border-border/40 bg-background/95 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="h-8 w-8 rounded-lg bg-primary flex items-center justify-center">
-              <span className="text-primary-foreground font-bold text-sm">R</span>
+      <nav className="sticky top-0 z-20 border-b border-border/40 bg-background/80 backdrop-blur">
+        <div className="max-w-7xl mx-auto px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-8">
+            <Link href="/dashboard" className="flex items-center gap-2.5">
+              <div className="h-7 w-7 rounded-lg bg-primary flex items-center justify-center">
+                <span className="text-primary-foreground font-bold text-xs">R</span>
+              </div>
+              <span className="font-semibold">Rec-sol</span>
+            </Link>
+            <div className="hidden md:flex items-center gap-1 text-sm">
+              <Link href="/dashboard" className="px-3 py-1.5 rounded-md bg-muted text-foreground">Overview</Link>
+              <Link href="/dashboard/candidates" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Candidates</Link>
+              <Link href="/architecture" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Architecture</Link>
             </div>
-            <span className="font-semibold">Rec-sol</span>
           </div>
-          <div className="flex items-center gap-4">
-            <span className="text-sm text-muted-foreground">{user?.name}</span>
-            <button onClick={handleLogout} className="text-sm text-muted-foreground hover:text-foreground transition-colors">
-              Sign Out
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:block text-right leading-tight">
+              <p className="text-sm font-medium">{user?.name}</p>
+              <p className="text-xs text-muted-foreground">{user?.email}</p>
+            </div>
+            <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center text-xs font-semibold">{initials}</div>
+            <button onClick={handleLogout} className="text-sm text-muted-foreground hover:text-foreground transition-colors ml-1">
+              Sign out
             </button>
           </div>
         </div>
       </nav>
 
-      <div className="max-w-7xl mx-auto px-6 py-8">
-        <div className="flex items-center justify-between mb-8">
+      <main className="max-w-7xl mx-auto px-6 py-8 space-y-6">
+        {/* Header */}
+        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold">Dashboard</h1>
-            <p className="text-muted-foreground text-sm mt-1">Manage your technical screening interviews</p>
+            <h1 className="text-2xl font-semibold tracking-tight">{greeting()}{firstName ? `, ${firstName}` : ""}</h1>
+            <p className="text-sm text-muted-foreground mt-1">
+              {awaiting > 0
+                ? `${awaiting} candidate${awaiting === 1 ? "" : "s"} finished and ${awaiting === 1 ? "is" : "are"} waiting for your decision.`
+                : setup.length > 0
+                  ? `${setup.length} interview${setup.length === 1 ? " needs" : "s need"} its questions approved before candidates can join.`
+                  : "You're all caught up."}
+            </p>
           </div>
-          <div className="flex items-center gap-3">
-            <Link
-              href="/dashboard/candidates"
-              className="inline-flex items-center justify-center rounded-md border border-input hover:bg-muted h-10 px-6 text-sm font-medium transition-colors"
-            >
-              Manage Candidates
+          <div className="flex items-center gap-2">
+            <Link href="/dashboard/candidates" className="inline-flex items-center rounded-md border border-input hover:bg-muted h-9 px-4 text-sm font-medium transition-colors">
+              Manage candidates
             </Link>
-            <Link
-              href="/dashboard/create"
-              className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-6 text-sm font-medium transition-colors"
-            >
-              + New Interview
+            <Link href="/dashboard/create" className="inline-flex items-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4 text-sm font-medium transition-colors">
+              + New interview
             </Link>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+        {/* KPIs */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            { label: "Total Interviews", value: interviews.length },
-            { label: "Active", value: activeInterviews },
-            { label: "Total Candidates", value: totalCandidates },
-            { label: "Completed", value: completedCandidates },
-          ].map((stat) => (
-            <div key={stat.label} className="rounded-lg border bg-card p-4">
-              <p className="text-sm text-muted-foreground">{stat.label}</p>
-              <p className="text-2xl font-bold mt-1">{stat.value}</p>
-            </div>
+            { label: "Open roles", value: openRoles, hint: `${interviews.length} interview${interviews.length === 1 ? "" : "s"} in total` },
+            { label: "Candidates in pipeline", value: funnelTotal, hint: `${count(["in_progress"])} interviewing now` },
+            { label: "Awaiting your decision", value: awaiting, hint: awaiting ? "Review evidence and decide" : "Nothing waiting", accent: awaiting > 0 },
+            { label: "Interviews completed", value: summary?.completed_last_7_days ?? 0, hint: "in the last 7 days" },
+          ].map((k) => (
+            <Card key={k.label} className={`p-5 ${k.accent ? "border-amber-500/40 bg-amber-500/[0.04]" : ""}`}>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{k.label}</p>
+              <p className={`text-3xl font-semibold mt-2 tabular-nums ${k.accent ? "text-amber-400" : ""}`}>{k.value}</p>
+              <p className="text-xs text-muted-foreground mt-1">{k.hint}</p>
+            </Card>
           ))}
         </div>
 
-        <div className="rounded-lg border bg-card">
-          <div className="p-4 border-b border-border/40">
-            <h2 className="font-semibold">Interviews</h2>
-          </div>
-          {interviews.length === 0 ? (
-            <div className="p-8 text-center text-muted-foreground">
-              <p className="mb-4">No interviews yet. Create your first one to start screening candidates.</p>
-              <Link
-                href="/dashboard/create"
-                className="inline-flex items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4 text-sm font-medium transition-colors"
-              >
-                Create Interview
-              </Link>
+        {/* Pipeline funnel */}
+        {funnelTotal > 0 && (
+          <Card className="p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-semibold">Pipeline</h2>
+              <span className="text-xs text-muted-foreground">{funnelTotal} candidate{funnelTotal === 1 ? "" : "s"} across all interviews</span>
             </div>
-          ) : (
-            <div className="divide-y divide-border/40">
-              {interviews.map((interview) => (
-                <Link
-                  key={interview.id}
-                  href={`/dashboard/interviews/${interview.id}`}
-                  className="flex items-center justify-between p-4 hover:bg-muted/50 transition-colors"
-                >
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-medium">{interview.title}</h3>
-                      <span
-                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
-                          interview.status === "active"
-                            ? "bg-green-500/10 text-green-500"
-                            : "bg-muted text-muted-foreground"
-                        }`}
-                      >
-                        {interview.status}
-                      </span>
-                      {interview.blueprint_status === "draft" && (
-                        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-500/10 text-amber-500">
-                          blueprint needs approval
-                        </span>
-                      )}
-                      {interview.blueprint_status === "completed" && (
-                        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-muted text-muted-foreground">
-                          closed to new candidates
-                        </span>
-                      )}
-                      {interview.blueprint_has_draft_changes && (
-                        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-500/10 text-amber-500">
-                          unpublished blueprint changes
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm text-muted-foreground mt-0.5">
-                      {interview.role} {interview.company ? `at ${interview.company}` : ""} &middot;{" "}
-                      {interview.time_budget_minutes} min
-                    </p>
+            <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted">
+              {funnel.filter((f) => f.n > 0).map((f) => (
+                <div key={f.key} className={`${f.color} h-full`} style={{ width: `${(f.n / funnelTotal) * 100}%` }} title={`${f.label}: ${f.n}`} />
+              ))}
+            </div>
+            <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-3">
+              {funnel.map((f) => (
+                <div key={f.key} className="flex items-center gap-2">
+                  <span className={`h-2 w-2 rounded-full ${f.color}`} />
+                  <span className="text-xs text-muted-foreground">{f.label}</span>
+                  <span className="text-xs font-semibold tabular-nums ml-auto sm:ml-0">{f.n}</span>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Awaiting decision */}
+          <Card className="lg:col-span-2">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border/40">
+              <div>
+                <h2 className="text-sm font-semibold">Awaiting your decision</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">AI recommendations are decision support. You make the call.</p>
+              </div>
+              {awaiting > (summary?.awaiting_decision.length ?? 0) && (
+                <Link href="/dashboard/candidates" className="text-xs text-muted-foreground hover:text-foreground">View all {awaiting} →</Link>
+              )}
+            </div>
+            {!summary || summary.awaiting_decision.length === 0 ? (
+              <div className="px-5 py-10 text-center">
+                <p className="text-sm text-muted-foreground">No completed interviews waiting for a decision.</p>
+                <p className="text-xs text-muted-foreground mt-1">Finished interviews appear here with the AI&apos;s evidence-backed assessment.</p>
+              </div>
+            ) : (
+              <ul className="divide-y divide-border/40">
+                {summary.awaiting_decision.map((p: DashboardPerson) => (
+                  <li key={p.id}>
+                    <Link
+                      href={`/dashboard/review?interview=${p.interview_id}&candidate=${p.id}`}
+                      className="flex items-center gap-4 px-5 py-3.5 hover:bg-muted/40 transition-colors group"
+                    >
+                      <div className="h-9 w-9 shrink-0 rounded-full bg-muted flex items-center justify-center text-xs font-semibold">
+                        {p.name.split(" ").map((x) => x[0]).slice(0, 2).join("").toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium truncate">{p.name}</p>
+                        <p className="text-xs text-muted-foreground truncate">{p.interview_title} · finished {timeAgo(p.completed_at)}</p>
+                      </div>
+                      <div className="hidden sm:block text-right">
+                        {p.score != null && <p className="text-sm font-semibold tabular-nums">{p.score.toFixed(1)}<span className="text-muted-foreground font-normal">/5</span></p>}
+                        {p.coverage != null && <p className="text-[11px] text-muted-foreground">{Math.round(p.coverage * 100)}% covered</p>}
+                      </div>
+                      <RecBadge rec={p.recommendation} />
+                      <span className="text-muted-foreground group-hover:text-foreground transition-colors">→</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          <div className="space-y-6">
+            {/* Live now */}
+            <Card>
+              <div className="flex items-center gap-2 px-5 py-4 border-b border-border/40">
+                <span className="relative flex h-2 w-2">
+                  {(summary?.live_now.length ?? 0) > 0 && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" />}
+                  <span className={`relative inline-flex h-2 w-2 rounded-full ${(summary?.live_now.length ?? 0) > 0 ? "bg-green-400" : "bg-zinc-600"}`} />
+                </span>
+                <h2 className="text-sm font-semibold">Interviewing now</h2>
+              </div>
+              {!summary || summary.live_now.length === 0 ? (
+                <p className="px-5 py-6 text-sm text-muted-foreground">No interviews in progress.</p>
+              ) : (
+                <ul className="divide-y divide-border/40">
+                  {summary.live_now.map((p) => (
+                    <li key={p.id} className="px-5 py-3">
+                      <p className="text-sm font-medium truncate">{p.name}</p>
+                      <p className="text-xs text-muted-foreground truncate">{p.interview_title} · started {timeAgo(p.started_at)}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+
+            {/* Needs setup */}
+            <Card>
+              <div className="px-5 py-4 border-b border-border/40">
+                <h2 className="text-sm font-semibold">Needs setup</h2>
+              </div>
+              {setup.length === 0 ? (
+                <p className="px-5 py-6 text-sm text-muted-foreground">Every interview has approved questions.</p>
+              ) : (
+                <ul className="divide-y divide-border/40">
+                  {setup.slice(0, 5).map((i) => (
+                    <li key={i.id}>
+                      <Link href={`/dashboard/interviews/${i.id}`} className="block px-5 py-3 hover:bg-muted/40 transition-colors">
+                        <p className="text-sm font-medium truncate">{i.title}</p>
+                        <p className="text-xs text-amber-400">
+                          {i.blueprint_status === "draft" ? "Approve questions to start inviting" : "Unpublished question changes"}
+                        </p>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+        </div>
+
+        {/* Interviews */}
+        <Card>
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 px-5 py-4 border-b border-border/40">
+            <h2 className="text-sm font-semibold">Interviews</h2>
+            <div className="flex items-center gap-2">
+              <div className="flex rounded-md border border-border/60 p-0.5 text-xs">
+                {(["all", "open", "draft", "closed"] as Filter[]).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setFilter(f)}
+                    className={`px-2.5 py-1 rounded capitalize transition-colors ${filter === f ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search interviews"
+                aria-label="Search interviews"
+                className="h-8 w-44 rounded-md border border-input bg-background px-3 text-xs"
+              />
+            </div>
+          </div>
+
+          {interviews.length === 0 ? (
+            <div className="px-5 py-12">
+              <p className="text-center text-sm font-medium">Set up your first AI screening interview</p>
+              <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto">
+                {[
+                  ["1", "Describe the role", "Paste the job description and the skills that matter."],
+                  ["2", "Approve the questions", "The AI drafts a structured blueprint; you edit and approve it."],
+                  ["3", "Invite and review", "Share links, then review evidence-backed evaluations."],
+                ].map(([n, t, d]) => (
+                  <div key={n} className="rounded-lg border border-border/60 p-4">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-muted text-xs font-semibold">{n}</span>
+                    <p className="text-sm font-medium mt-2">{t}</p>
+                    <p className="text-xs text-muted-foreground mt-1">{d}</p>
                   </div>
-                  <div className="text-right">
-                    <p className="text-sm font-medium">
-                      {interview.completed_count}/{interview.candidate_count} completed
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {new Date(interview.created_at).toLocaleDateString()}
-                    </p>
-                  </div>
+                ))}
+              </div>
+              <div className="text-center mt-6">
+                <Link href="/dashboard/create" className="inline-flex items-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4 text-sm font-medium">
+                  Create interview
                 </Link>
+              </div>
+            </div>
+          ) : visible.length === 0 ? (
+            <p className="px-5 py-8 text-center text-sm text-muted-foreground">No interviews match.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-muted-foreground border-b border-border/40">
+                    <th className="font-medium px-5 py-2.5">Interview</th>
+                    <th className="font-medium px-3 py-2.5">Status</th>
+                    <th className="font-medium px-3 py-2.5 w-48">Progress</th>
+                    <th className="font-medium px-3 py-2.5">AI recommendations</th>
+                    <th className="font-medium px-3 py-2.5 text-right">Avg score</th>
+                    <th className="font-medium px-5 py-2.5 text-right">Created</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/40">
+                  {visible.map((i) => {
+                    const st = interviewState(i);
+                    const stats = summary?.per_interview[i.id];
+                    const pct = i.candidate_count ? Math.round((i.completed_count / i.candidate_count) * 100) : 0;
+                    const recs = Object.entries(stats?.recommendations ?? {}).sort(
+                      (a, b) => Object.keys(REC).indexOf(a[0]) - Object.keys(REC).indexOf(b[0]));
+                    return (
+                      <tr key={i.id} className="hover:bg-muted/40 transition-colors cursor-pointer" onClick={() => router.push(`/dashboard/interviews/${i.id}`)}>
+                        <td className="px-5 py-3.5">
+                          <Link href={`/dashboard/interviews/${i.id}`} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                            {i.title}
+                          </Link>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            {i.role}{i.company ? ` · ${i.company}` : ""} · {i.time_budget_minutes} min · proctoring {i.proctoring_mode}
+                          </p>
+                        </td>
+                        <td className="px-3 py-3.5">
+                          <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${st.cls}`}>{st.label}</span>
+                          {i.blueprint_has_draft_changes && <p className="text-[11px] text-amber-400 mt-1">unpublished changes</p>}
+                        </td>
+                        <td className="px-3 py-3.5">
+                          <div className="flex items-center gap-2">
+                            <div className="h-1.5 flex-1 rounded-full bg-muted overflow-hidden">
+                              <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="text-xs tabular-nums text-muted-foreground w-12 text-right">{i.completed_count}/{i.candidate_count}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3.5">
+                          {recs.length === 0 ? (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              {recs.map(([rec, n]) => (
+                                <span key={rec} className="inline-flex items-center gap-1 text-xs" title={REC[rec]?.label ?? rec}>
+                                  <span className={`h-2 w-2 rounded-full ${REC[rec]?.dot ?? "bg-zinc-400"}`} />
+                                  <span className="tabular-nums">{n}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-3.5 text-right tabular-nums">
+                          {stats?.avg_score != null ? stats.avg_score.toFixed(1) : <span className="text-muted-foreground">—</span>}
+                        </td>
+                        <td className="px-5 py-3.5 text-right text-xs text-muted-foreground whitespace-nowrap">
+                          {new Date(i.created_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {interviews.length > 0 && (
+            <div className="flex flex-wrap items-center gap-4 px-5 py-3 border-t border-border/40 text-[11px] text-muted-foreground">
+              {Object.entries(REC).map(([k, r]) => (
+                <span key={k} className="inline-flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${r.dot}`} />{r.label}</span>
               ))}
             </div>
           )}
-        </div>
-      </div>
+        </Card>
+      </main>
     </div>
   );
 }

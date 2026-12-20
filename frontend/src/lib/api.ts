@@ -289,7 +289,30 @@ export interface PublicInterview {
   proctoring_mode: "strict" | "standard" | "off";
 }
 
+export interface DashboardPerson {
+  id: string;
+  name: string;
+  interview_id: string;
+  interview_title: string;
+  stage: Stage;
+  started_at: string | null;
+  completed_at: string | null;
+  recommendation: string | null;
+  score: number | null;
+  coverage: number | null;
+}
+
+export interface DashboardSummary {
+  stages: Partial<Record<Stage, number>>;
+  completed_last_7_days: number;
+  awaiting_decision: DashboardPerson[];
+  awaiting_decision_total: number;
+  live_now: DashboardPerson[];
+  per_interview: Record<string, { stages: Partial<Record<Stage, number>>; recommendations: Record<string, number>; avg_score: number | null }>;
+}
+
 export const api = {
+  dashboard: () => request<DashboardSummary>("/api/dashboard"),
   register: (data: { email: string; name: string; password: string; organization_name?: string }) =>
     request<{ access_token: string; refresh_token: string }>("/api/auth/register", { method: "POST", body: data, token: null }),
   login: (data: { email: string; password: string }) =>

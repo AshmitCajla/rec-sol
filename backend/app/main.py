@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import engine
 from app.redis_client import get_redis, close_redis
-from app.routers import auth, interviews, candidates, evaluations
+from app.routers import auth, interviews, candidates, evaluations, dashboard
 from app.websocket import interview_ws
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -55,6 +55,7 @@ app.include_router(auth.router)
 app.include_router(interviews.router)
 app.include_router(candidates.router)
 app.include_router(evaluations.router)
+app.include_router(dashboard.router)
 app.include_router(interview_ws.router)
 
 
