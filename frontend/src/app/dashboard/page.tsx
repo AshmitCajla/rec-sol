@@ -152,6 +152,11 @@ export default function DashboardPage() {
             </button>
           </div>
         </div>
+        <div className="md:hidden flex gap-1 overflow-x-auto px-4 pb-2 text-sm">
+          {([["/dashboard", "Overview"], ["/dashboard/people", "Candidates"], ["/dashboard/candidates", "Manage by job"], ["/dashboard/settings", "Settings"]] as const).map(([href, label]) => (
+            <Link key={href} href={href} className={`shrink-0 px-3 py-1.5 rounded-md ${href === "/dashboard" ? "bg-muted text-foreground" : "text-muted-foreground"}`}>{label}</Link>
+          ))}
+        </div>
       </nav>
 
       <main className="max-w-7xl mx-auto px-6 py-8 space-y-6">
