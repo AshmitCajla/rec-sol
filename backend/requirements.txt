@@ -14,3 +14,5 @@ websockets==14.1
 groq==0.15.0
 openai==1.58.1
 python-dotenv==1.0.1
+pymupdf==1.25.1
+redis==5.2.1
