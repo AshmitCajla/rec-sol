@@ -26,6 +26,20 @@ interface Options {
 
 const CLIENT_DEDUPE_MS = 3000;
 
+/** What the candidate should do, instead of the browser's raw error text. */
+function deviceError(e: unknown): string {
+  const name = e instanceof DOMException ? e.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return "Camera or screen access was blocked. Click the camera icon in the address bar (or your browser's site settings), allow access for this site, then try again.";
+  if (name === "NotFoundError" || name === "OverconstrainedError")
+    return "No camera was found. Connect a camera, then try again. If you need an adjustment, ask the recruiter.";
+  if (name === "NotReadableError" || name === "AbortError")
+    return "The camera is in use by another app (for example a video call). Close that app, then try again.";
+  if (name === "NotSupportedError" || name === "TypeError" || !navigator.mediaDevices)
+    return "This browser can't share a camera or screen here. Open the link in the latest Chrome, Edge, Safari or Firefox on a computer, then try again.";
+  return "The camera or screen could not be started. Check that this site is allowed to use them in your browser's site settings, then try again.";
+}
+
 export function useProctoring({ candidateId, token, mode, accommodated, policy, onSignals }: Options) {
   // The server policy is authoritative; the fallback mirrors it for older servers.
   // The camera is also needed when the session recording includes video (every mode, unless accommodated).
@@ -118,7 +132,7 @@ export function useProctoring({ candidateId, token, mode, accommodated, policy, 
       if (needsCamera && !streams.current.camera) await enableCamera();
       if (needsScreen && !streams.current.screen) await enableScreen();
     } catch (e) {
-      setSetupError(e instanceof Error && e.message ? e.message : "Permission was denied.");
+      setSetupError(deviceError(e));
     }
   }, [needsCamera, needsScreen, enableCamera, enableScreen]);
 
@@ -128,7 +142,7 @@ export function useProctoring({ candidateId, token, mode, accommodated, policy, 
       if (needsScreen && !streams.current.screen) await enableScreen();
       if (!document.fullscreenElement) await document.documentElement.requestFullscreen().catch(() => {});
     } catch (e) {
-      setSetupError(e instanceof Error ? e.message : "Permission was denied.");
+      setSetupError(deviceError(e));
     }
   }, [needsCamera, needsScreen, enableCamera, enableScreen]);
 

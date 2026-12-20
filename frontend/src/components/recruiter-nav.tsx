@@ -23,7 +23,7 @@ export function RecruiterNav() {
             </div>
             <span className="font-semibold">Rec-sol</span>
           </Link>
-          <div className="hidden md:flex items-center gap-1 text-sm">
+          <div className="hidden lg:flex items-center gap-1 text-sm">
             {LINKS.map(([href, label]) => (
               <Link key={href} href={href} aria-current={path === href ? "page" : undefined}
                 className={`px-3 py-1.5 rounded-md ${path === href ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-muted/60"}`}>
@@ -35,7 +35,7 @@ export function RecruiterNav() {
         <button onClick={() => void auth.logout().finally(() => router.push("/login"))}
           className="text-sm text-muted-foreground hover:text-foreground">Sign out</button>
       </div>
-      <div className="md:hidden flex gap-1 overflow-x-auto px-4 pb-2 text-sm">
+      <div className="lg:hidden flex gap-1 overflow-x-auto px-4 pb-2 text-sm">
         {LINKS.map(([href, label]) => (
           <Link key={href} href={href} aria-current={path === href ? "page" : undefined}
             className={`shrink-0 px-3 py-1.5 rounded-md ${path === href ? "bg-muted text-foreground" : "text-muted-foreground"}`}>

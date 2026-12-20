@@ -125,7 +125,7 @@ export default function DashboardPage() {
   return (
     <div className="min-h-screen bg-background">
       <nav className="sticky top-0 z-20 border-b border-border/40 bg-background/80 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-6 h-14 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-8">
             <Link href="/dashboard" className="flex items-center gap-2.5">
               <div className="h-7 w-7 rounded-lg bg-primary flex items-center justify-center">
@@ -133,7 +133,7 @@ export default function DashboardPage() {
               </div>
               <span className="font-semibold">Rec-sol</span>
             </Link>
-            <div className="hidden md:flex items-center gap-1 text-sm">
+            <div className="hidden lg:flex items-center gap-1 text-sm">
               <Link href="/dashboard" className="px-3 py-1.5 rounded-md bg-muted text-foreground">Overview</Link>
               <Link href="/dashboard/people" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Candidates</Link>
               <Link href="/dashboard/candidates" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Manage by job</Link>
@@ -153,7 +153,7 @@ export default function DashboardPage() {
             </button>
           </div>
         </div>
-        <div className="md:hidden flex gap-1 overflow-x-auto px-4 pb-2 text-sm">
+        <div className="lg:hidden flex gap-1 overflow-x-auto px-4 pb-2 text-sm">
           {([["/dashboard", "Overview"], ["/dashboard/people", "Candidates"], ["/dashboard/candidates", "Manage by job"], ["/dashboard/templates", "Templates"], ["/dashboard/settings", "Settings"]] as const).map(([href, label]) => (
             <Link key={href} href={href} className={`shrink-0 px-3 py-1.5 rounded-md ${href === "/dashboard" ? "bg-muted text-foreground" : "text-muted-foreground"}`}>{label}</Link>
           ))}
@@ -385,7 +385,7 @@ export default function DashboardPage() {
         <Card>
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 px-5 py-4 border-b border-border/40">
             <h2 className="text-sm font-semibold">Interviews</h2>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="flex rounded-md border border-border/60 p-0.5 text-xs">
                 {(["all", "open", "draft", "closed"] as Filter[]).map((f) => (
                   <button
@@ -402,7 +402,7 @@ export default function DashboardPage() {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search interviews"
                 aria-label="Search interviews"
-                className="h-8 w-44 rounded-md border border-input bg-background px-3 text-xs"
+                className="h-8 w-full sm:w-44 rounded-md border border-input bg-background px-3 text-xs"
               />
             </div>
           </div>

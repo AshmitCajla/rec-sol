@@ -447,7 +447,8 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
         setVoiceProblem(name === "NotAllowedError"
           ? "Microphone access is blocked. Allow it in your browser's site settings, or type your answers."
           : name === "NotFoundError" ? "No microphone was found. Connect one, or type your answers."
-            : "The microphone could not be started. You can type your answers.");
+            : name === "NotReadableError" ? "The microphone is in use by another app (for example a video call). Close it and try again, or type your answers."
+              : "The microphone could not be started. Check that this site may use it in your browser's site settings, or type your answers.");
         return false;
       }
     }

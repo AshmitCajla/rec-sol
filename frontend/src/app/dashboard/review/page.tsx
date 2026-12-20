@@ -618,8 +618,8 @@ function ReviewContent() {
           </section>
         )}
 
-        <div className="flex gap-8">
-          <aside className="w-60 shrink-0 space-y-1">
+        <div className="flex flex-col md:flex-row gap-6 md:gap-8">
+          <aside className="w-full md:w-60 shrink-0 space-y-1">
             <h3 className="text-sm font-semibold mb-2">All candidates</h3>
             {candidates.map((c) => (
               <button key={c.id} onClick={() => setSelected(c.id)}

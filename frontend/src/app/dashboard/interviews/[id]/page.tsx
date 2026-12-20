@@ -316,17 +316,17 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
         {interview.candidate_count > 0 && <CampaignAnalytics interviewId={id} />}
 
         <section className="rounded-lg border bg-card">
-          <div className="flex items-center justify-between gap-2 border-b px-2">
-            <div role="tablist" className="flex">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 border-b px-2">
+            <div role="tablist" className="flex overflow-x-auto max-w-full">
               {(["blueprint", "job", "campaign", "preview", "versions"] as Tab[]).map((t) => (
                 <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
-                  className={`px-4 py-3 text-sm capitalize border-b-2 ${tab === t ? "border-primary font-medium" : "border-transparent text-muted-foreground"}`}>
+                  className={`shrink-0 px-3 sm:px-4 py-3 text-sm capitalize border-b-2 ${tab === t ? "border-primary font-medium" : "border-transparent text-muted-foreground"}`}>
                   {t === "job" ? "Job details" : t === "campaign" ? "Campaign" : t}
                 </button>
               ))}
             </div>
             {tab === "blueprint" && !closed && (
-              <div className="flex gap-2 py-2">
+              <div className="flex flex-wrap gap-2 py-2">
                 <button disabled={busy} onClick={() => {
                   if (dirty && !window.confirm("Generating replaces your unsaved edits. Continue?")) return;
                   run(() => api.generateBlueprint(id), "Draft generated from the job details. Review it before approving.");
@@ -357,17 +357,17 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
                   <span className={`text-xs ${weightTotal === 100 ? "text-muted-foreground" : "text-destructive"}`}>Weights total {weightTotal}% (must be 100%)</span>
                 </div>
                 {comps.map((c, i) => (
-                  <div key={i} className="grid grid-cols-[1fr_80px_2fr_auto] gap-2 items-center">
+                  <div key={i} className="grid grid-cols-[minmax(0,1fr)_80px_auto] sm:grid-cols-[1fr_80px_2fr_auto] gap-2 items-center">
                     <input aria-label="Competency name" readOnly={closed} value={c.name} onChange={(e) => { setComps(comps.map((x, j) => j === i ? { ...x, name: e.target.value.replace(/\s+/g, "_").toLowerCase() } : x)); touch(); }} className={small} />
                     <label className="flex items-center gap-1 text-xs"><input aria-label="Weight percent" readOnly={closed} type="number" min={1} max={100} value={c.weight}
                       onChange={(e) => { setComps(comps.map((x, j) => j === i ? { ...x, weight: Number(e.target.value) } : x)); touch(); }} className={`${small} w-16`} />%</label>
                     <input aria-label="Description" readOnly={closed} placeholder="What this competency means for this role" value={c.description}
-                      onChange={(e) => { setComps(comps.map((x, j) => j === i ? { ...x, description: e.target.value } : x)); touch(); }} className={small} />
+                      onChange={(e) => { setComps(comps.map((x, j) => j === i ? { ...x, description: e.target.value } : x)); touch(); }} className={`${small} col-span-3 sm:col-span-1 order-last sm:order-none min-w-0`} />
                     {!closed && <button onClick={() => { setComps(comps.filter((_, j) => j !== i)); touch(); }} className="text-xs text-destructive hover:underline">Remove</button>}
                   </div>
                 ))}
                 {!closed && <button onClick={() => { setComps([...comps, { name: "", weight: 0, description: "" }]); touch(); }} className="text-xs text-primary hover:underline">+ Add competency</button>}
-                <label className="flex items-center gap-3 text-xs pt-2">
+                <label className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs pt-2">
                   Required coverage for a recommendation
                   <input type="range" min={0.3} max={1} step={0.05} disabled={closed} value={coverage} onChange={(e) => { setCoverage(Number(e.target.value)); touch(); }} />
                   <span className="font-medium">{Math.round(coverage * 100)}%</span>

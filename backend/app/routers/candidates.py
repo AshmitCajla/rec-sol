@@ -42,9 +42,9 @@ class ViolationCreate(BaseModel):
 
 def _interview_open(interview: Interview) -> None:
     if interview.status != InterviewStatus.ACTIVE:
-        raise HTTPException(400, "Interview is not active")
+        raise HTTPException(400, "This campaign is closed. Reopen it in the Campaign tab to invite candidates.")
     if interview.expires_at and interview.expires_at < datetime.now(timezone.utc):
-        raise HTTPException(400, "Interview link has expired")
+        raise HTTPException(400, "The campaign deadline has passed. Move it in the Campaign tab to invite candidates.")
     if interview.blueprint_status == "completed":
         raise HTTPException(400, "This assessment is closed to new candidates")
     if interview.current_blueprint_version_id is None or interview.blueprint_status == "draft":
@@ -148,9 +148,11 @@ async def _candidate_by_invite(db: AsyncSession, invite_token: str) -> tuple[Can
         raise HTTPException(410, "This interview was ended at your request and cannot be restarted. "
                                  "Please contact the recruiter if you would like another attempt.")
     if interview.status != InterviewStatus.ACTIVE:
-        raise HTTPException(400, "Interview is not active")
+        raise HTTPException(410, "This interview is closed and can no longer be started. "
+                                 "Please contact the recruiter if you think this is a mistake.")
     if interview.expires_at and interview.expires_at < datetime.now(timezone.utc):
-        raise HTTPException(400, "Interview link has expired")
+        raise HTTPException(410, "The deadline for this interview has passed. "
+                                 "Please contact the recruiter if you would like another chance.")
     return candidate, interview
 
 
