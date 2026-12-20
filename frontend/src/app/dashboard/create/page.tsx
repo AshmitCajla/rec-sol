@@ -256,13 +256,15 @@ export default function CreateInterviewPage() {
               onChange={(e) => setProctoringMode(e.target.value as "strict" | "standard" | "off")}
               className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
             >
-              <option value="standard">Standard: camera required; tab switches and fullscreen exits logged</option>
-              <option value="strict">Strict: camera and entire-screen share required</option>
-              <option value="off">Off: no camera or screen requirement</option>
+              <option value="standard">Standard: camera required; tab, focus, fullscreen and copy/paste events logged</option>
+              <option value="strict">Strict: camera and entire-screen share required; copy/paste blocked in the page</option>
+              <option value="off">Off: nothing required or logged</option>
             </select>
             <p className="text-xs text-muted-foreground">
-              Browsers can detect but not block tab or app switching. Losing a required device pauses the interview.
-              You can grant individual candidates an accommodation.
+              Browsers can detect, not block, tab or app switching, and cannot see other devices. Camera video and screen
+              contents are never recorded. Losing a required device pauses the interview (the clock stops) until it is back.
+              Events are signals to review, never proof and never part of the score. Individual candidates can be given an
+              accommodation, which removes device requirements and in-page blocking.
             </p>
           </div>
 

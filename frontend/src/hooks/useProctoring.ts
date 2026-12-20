@@ -2,14 +2,16 @@
 
 /*
  * Browser proctoring — only what browsers actually support.
- * Detected (not prevented): tab switches, window focus loss, fullscreen exit, devtools shortcuts.
- * Prevented in-page only: copy/paste/context menu inside this page.
+ * Detected (not prevented): tab switches, window focus loss, fullscreen exit, devtools shortcuts, camera or screen
+ * share stopping or being interrupted, and their recovery.
+ * Copy/paste/context menu inside this page: blocked only when the server policy says so (strict mode without an
+ * accommodation); otherwise only logged, because blocking breaks some assistive tools.
  * Cannot be done from JavaScript: blocking Alt+Tab/Cmd+Tab, locking the OS, guaranteeing that a
  * full monitor is shared (Firefox/Safari do not report the shared surface), detecting second devices.
  * Losing a REQUIRED signal pauses the interview server-side until it is restored.
  */
 import { useState, useRef, useCallback, useEffect } from "react";
-import { api } from "@/lib/api";
+import { api, type ProctoringPolicy } from "@/lib/api";
 
 export type ProctoringMode = "strict" | "standard" | "off";
 
@@ -18,14 +20,18 @@ interface Options {
   token: string | null;
   mode: ProctoringMode;
   accommodated: boolean;
+  policy?: ProctoringPolicy;
   onSignals?: (signals: { camera: boolean; screen: boolean; fullscreen: boolean }) => void;
 }
 
 const CLIENT_DEDUPE_MS = 3000;
 
-export function useProctoring({ candidateId, token, mode, accommodated, onSignals }: Options) {
-  const needsCamera = !accommodated && mode !== "off";
-  const needsScreen = !accommodated && mode === "strict";
+export function useProctoring({ candidateId, token, mode, accommodated, policy, onSignals }: Options) {
+  // The server policy is authoritative; the fallback mirrors it for older servers.
+  const needsCamera = policy ? policy.required.includes("camera") : !accommodated && mode !== "off";
+  const needsScreen = policy ? policy.required.includes("screen") : !accommodated && mode === "strict";
+  const blocksInPage = policy ? policy.blocks_copy_paste_in_page : false;
+  const monitoring = policy ? policy.monitored.length > 0 : mode !== "off";
 
   const [camera, setCamera] = useState<MediaStream | null>(null);
   const [screen, setScreen] = useState<MediaStream | null>(null);
@@ -36,6 +42,9 @@ export function useProctoring({ candidateId, token, mode, accommodated, onSignal
   const [lastEvent, setLastEvent] = useState<string | null>(null);
 
   const lastSent = useRef<Record<string, number>>({});
+  // Set after the first successful start, so a later start is logged as a recovery.
+  const cameraLostRef = useRef(false);
+  const screenLostRef = useRef(false);
   const streams = useRef<{ camera: MediaStream | null; screen: MediaStream | null }>({ camera: null, screen: null });
 
   const record = useCallback((type: string, details: string) => {
@@ -62,7 +71,12 @@ export function useProctoring({ candidateId, token, mode, accommodated, onSignal
         streams.current.camera = null;
         setCamera(null);
       };
+      // Muted: the camera is still "on" but sends no frames (another app took it, or the OS paused it).
+      t.onmute = () => record("camera_interrupted", "Camera stopped sending video");
+      t.onunmute = () => record("camera_restored", "Camera video resumed");
     });
+    if (streams.current.camera === null && cameraLostRef.current) record("camera_restored", "Camera turned back on");
+    cameraLostRef.current = true;
     streams.current.camera = stream;
     setCamera(stream);
   }, [record]);
@@ -79,6 +93,8 @@ export function useProctoring({ candidateId, token, mode, accommodated, onSignal
       setScreenUnverified(true);
       record("screen_surface_unverified", "Browser did not report which surface was shared");
     }
+    if (screenLostRef.current) record("screen_share_restored", "Screen sharing turned back on");
+    screenLostRef.current = true;
     track.onended = () => {
       record("screen_share_stopped", "Screen sharing stopped");
       streams.current.screen = null;
@@ -125,27 +141,43 @@ export function useProctoring({ candidateId, token, mode, accommodated, onSignal
   }, []);
 
   const monitor = useCallback(() => {
-    if (mode === "off") return () => {};
+    if (!monitoring) return () => {};
     let blurTimer: ReturnType<typeof setTimeout> | null = null;
-    const onVisibility = () => document.hidden && record("tab_hidden", "Switched away from the interview tab");
+    let wasHidden = false;
+    const onVisibility = () => {
+      if (document.hidden) {
+        wasHidden = true;
+        record("tab_hidden", "Switched away from the interview tab");
+      } else if (wasHidden) {
+        wasHidden = false;
+        record("tab_visible", "Returned to the interview tab");
+      }
+    };
     const onBlur = () => {
       blurTimer = setTimeout(() => {
         if (!document.hidden && !document.hasFocus()) record("window_blur", "Interview window lost focus");
       }, 500);
     };
     const onFocus = () => blurTimer && clearTimeout(blurTimer);
+    let leftFullscreen = false;
     const onFullscreen = () => {
       const active = !!document.fullscreenElement;
       setFullscreen(active);
-      if (!active) record("fullscreen_exit", "Exited fullscreen");
+      if (!active) {
+        leftFullscreen = true;
+        record("fullscreen_exit", "Exited fullscreen");
+      } else if (leftFullscreen) {
+        leftFullscreen = false;
+        record("fullscreen_restored", "Returned to fullscreen");
+      }
     };
-    const block = (type: string, details: string) => (e: Event) => {
-      e.preventDefault();
-      record(type, details);
+    const watch = (type: string, details: string) => (e: Event) => {
+      if (blocksInPage) e.preventDefault();
+      record(type, blocksInPage ? `${details} (blocked in this page)` : details);
     };
-    const onCopy = block("copy_attempt", "Copy attempted");
-    const onPaste = block("paste_attempt", "Paste attempted");
-    const onContext = block("right_click", "Context menu attempted");
+    const onCopy = watch("copy_attempt", "Copy used");
+    const onPaste = watch("paste_attempt", "Paste used");
+    const onContext = watch("right_click", "Context menu opened");
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toUpperCase();
       if (k === "F12" || ((e.ctrlKey || e.metaKey) && (e.shiftKey || e.altKey) && ["I", "J", "C"].includes(k))) {
@@ -172,7 +204,7 @@ export function useProctoring({ candidateId, token, mode, accommodated, onSignal
       document.removeEventListener("contextmenu", onContext);
       document.removeEventListener("keydown", onKey);
     };
-  }, [mode, record]);
+  }, [monitoring, blocksInPage, record]);
 
   useEffect(() => () => stop(), [stop]);
 

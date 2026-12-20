@@ -155,11 +155,13 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
   const endRef = useRef<HTMLDivElement>(null);
 
   const accommodated = !!entry.proctoring_accommodation;
+  const policy = entry.proctoring_policy;
   const voice = useVoiceInterview(entry.candidate_id, entry.session_token);
   const { sendSignals } = voice;
   const onSignals = useCallback((s: { camera: boolean; screen: boolean; fullscreen: boolean }) => sendSignals(s), [sendSignals]);
   const proctor = useProctoring({
-    candidateId: entry.candidate_id, token: entry.session_token, mode: entry.proctoring_mode, accommodated, onSignals,
+    candidateId: entry.candidate_id, token: entry.session_token, mode: entry.proctoring_mode, accommodated,
+    policy: entry.proctoring_policy, onSignals,
   });
   const { monitor, stop } = proctor;
 
@@ -202,12 +204,33 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
           <ul className="space-y-2 text-muted-foreground list-disc pl-5">
             <li>An <strong className="text-foreground">AI interviewer</strong> asks the questions. Your answers are transcribed and stored.</li>
             <li>An AI evaluation is produced from the transcript; <strong className="text-foreground">a person on the hiring team makes every decision</strong>.</li>
-            {proctor.needsCamera && <li>Your camera must stay on. The video is shown only to you and is <strong className="text-foreground">not recorded or uploaded</strong>.</li>}
-            {proctor.needsScreen && <li>You will share your entire screen. It is <strong className="text-foreground">not recorded</strong>; only whether sharing is active is checked.</li>}
-            {entry.proctoring_mode !== "off" && <li>Switching tabs, leaving fullscreen, and copy/paste are <strong className="text-foreground">detected and logged</strong> for the hiring team. They are not blocked.</li>}
-            {(proctor.needsCamera || proctor.needsScreen) && <li>If a required device stops, the interview pauses until you turn it back on. Nothing is lost.</li>}
+            {proctor.needsCamera && <li>Your camera must stay on.</li>}
+            {proctor.needsScreen && <li>You will share your entire screen.</li>}
+            {policy && policy.monitored.length > 0 && (
+              <li>
+                This page notes when it is hidden, loses focus or leaves fullscreen{policy.required.length ? ", and when a required device stops" : ""}.
+                {" "}{policy.blocks_copy_paste_in_page ? "Copy and paste are blocked inside this page and attempts are logged." : "Copy and paste are allowed and logged."}
+                {" "}These are <strong className="text-foreground">signals for a person to review, not proof of anything</strong>, and they do not affect your score.
+              </li>
+            )}
+            {policy?.pauses_on_signal_loss && <li>If a required device stops, the interview pauses until you turn it back on. Nothing is lost, and paused time does not count against you (up to 10 minutes in total).</li>}
             {accommodated && <li>An accommodation is on for you: camera and screen sharing are not required.</li>}
           </ul>
+          {policy && (
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer text-foreground">What is sent, what is not recorded, and what cannot be detected</summary>
+              <div className="mt-2 space-y-2">
+                <p className="font-medium text-foreground">Sent to the hiring team&apos;s system</p>
+                <ul className="list-disc pl-5 space-y-0.5">{policy.transmitted.map((t) => <li key={t}>{t}</li>)}</ul>
+                <p className="font-medium text-foreground">Not recorded</p>
+                <ul className="list-disc pl-5 space-y-0.5">{policy.not_recorded.map((t) => <li key={t}>{t}</li>)}</ul>
+                {policy.monitored.length > 0 && <>
+                  <p className="font-medium text-foreground">What a browser cannot see or block</p>
+                  <ul className="list-disc pl-5 space-y-0.5">{policy.cannot_detect.map((t) => <li key={t}>{t}</li>)}</ul>
+                </>}
+              </div>
+            </details>
+          )}
           <p className="text-xs text-muted-foreground">Need an accommodation? Contact the recruiter who invited you before starting.</p>
         </div>
         {consentError && <p className="text-sm text-destructive text-center">{consentError}</p>}
@@ -285,8 +308,14 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
   return (
     <div className="flex flex-col h-screen bg-background">
       {voice.phase === "paused" && (
-        <div className="bg-amber-500 text-black px-6 py-3 flex items-center justify-between text-sm">
-          <span>Interview paused: {voice.missingSignals.length ? `${voice.missingSignals.join(" and ")} must be on to continue.` : "reconnecting…"}</span>
+        <div role="alert" className="bg-amber-500 text-black px-6 py-3 flex items-center justify-between gap-4 text-sm">
+          <span>
+            <strong>Interview paused.</strong>{" "}
+            {voice.missingSignals.length
+              ? `Your ${voice.missingSignals.map((m) => (m === "screen" ? "screen share" : m)).join(" and ")} stopped, and this interview requires it. Turn it back on to continue.`
+              : "Reconnecting…"}
+            {" "}Your answers are saved, the clock is stopped, and this is not treated as misconduct.
+          </span>
           {voice.missingSignals.length > 0 && <button onClick={proctor.restore} className="rounded bg-black/80 text-white px-3 py-1">Turn back on</button>}
         </div>
       )}

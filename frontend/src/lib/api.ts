@@ -255,6 +255,18 @@ export interface Evaluation {
   adjusted?: AdjustedView | null;
 }
 
+export interface ProctoringPolicy {
+  mode: "strict" | "standard" | "off";
+  accommodated: boolean;
+  required: Array<"camera" | "screen">;
+  pauses_on_signal_loss: boolean;
+  monitored: string[];
+  blocks_copy_paste_in_page: boolean;
+  transmitted: string[];
+  not_recorded: string[];
+  cannot_detect: string[];
+}
+
 export interface CandidateEntry {
   candidate_id: string;
   session_token: string;
@@ -265,6 +277,7 @@ export interface CandidateEntry {
   time_budget_minutes: number;
   proctoring_mode: "strict" | "standard" | "off";
   proctoring_accommodation?: boolean;
+  proctoring_policy?: ProctoringPolicy;
 }
 
 export interface PublicInterview {
@@ -366,7 +379,8 @@ export const api = {
   getEvaluation: (candidateId: string) => request<Evaluation>(`/api/candidates/${candidateId}/evaluation`),
   getCandidate: (candidateId: string) => request<Candidate>(`/api/candidates/${candidateId}`),
   getTimeline: (candidateId: string) =>
-    request<{ events: TimelineEvent[]; state_log_truncated: boolean }>(`/api/candidates/${candidateId}/timeline`),
+    request<{ events: TimelineEvent[]; state_log_truncated: boolean; policy?: ProctoringPolicy; paused_seconds?: number }>(
+      `/api/candidates/${candidateId}/timeline`),
   overrideAssessment: (evaluationId: string, data: { competency?: string; score?: number; recommendation?: string; reason: string }) =>
     request<Evaluation>(`/api/evaluations/${evaluationId}/overrides`, { method: "POST", body: data }),
   requestEvaluation: (candidateId: string) => request<{ status: string }>(`/api/candidates/${candidateId}/evaluate`, { method: "POST" }),

@@ -20,6 +20,7 @@ const REC: Record<string, { label: string; style: string }> = {
 };
 
 const pretty = (s: string) => s.replace(/_/g, " ");
+const RESTORED = new Set(["tab_visible", "fullscreen_restored", "camera_restored", "screen_share_restored"]);
 
 export default function ReviewPage() {
   return (
@@ -303,11 +304,18 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
 
       {tab === "integrity" && (
         <div className="space-y-2 text-sm">
-          <p className="text-xs text-muted-foreground">Browser signals and connection events. They can have innocent causes (notifications, accessibility tools, network drops) and are context for you, never part of the score.</p>
+          <p className="text-xs text-muted-foreground">Browser signals and connection events. They can have innocent causes (notifications, accessibility tools, network drops) and are context for you, never part of the score or proof of misconduct.</p>
+          {timeline?.policy && (
+            <p className="text-xs">
+              Mode: <strong className="capitalize">{timeline.policy.mode}</strong>
+              {timeline.policy.accommodated && <span className="ml-2 rounded bg-blue-500/10 text-blue-600 px-1.5 py-0.5">Accommodation granted: device requirements and in-page blocking off</span>}
+              {!!timeline.paused_seconds && <span className="ml-2 text-muted-foreground">Paused {Math.round(timeline.paused_seconds / 60)} min in total (not counted against the time budget, up to 10 min)</span>}
+            </p>
+          )}
           {timeline?.events.map((e, i) => (
             <div key={i} className="flex gap-3">
               <span className="text-xs text-muted-foreground w-20 shrink-0">{e.at ? new Date(e.at).toLocaleTimeString() : "—"}</span>
-              <span className={`text-xs rounded px-2 py-0.5 ${e.kind === "proctoring" ? "bg-amber-500/10 text-amber-700 dark:text-amber-400" : "bg-muted"}`}>{e.kind === "state" ? `interview ${pretty(e.type)}` : pretty(e.type)}</span>
+              <span className={`text-xs rounded px-2 py-0.5 ${e.kind === "proctoring" && !RESTORED.has(e.type) ? "bg-amber-500/10 text-amber-700 dark:text-amber-400" : RESTORED.has(e.type) ? "bg-green-500/10 text-green-700 dark:text-green-400" : "bg-muted"}`}>{e.kind === "state" ? `interview ${pretty(e.type)}` : pretty(e.type)}</span>
               <span className="text-muted-foreground flex-1">{e.details}</span>
             </div>
           ))}
