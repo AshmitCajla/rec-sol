@@ -30,6 +30,32 @@ async def test_refresh_cookie_is_httponly_and_needs_csrf_header(client):
     assert me.status_code == 200
 
 
+
+async def test_signed_out_refresh_token_cannot_be_replayed(client):
+    r, _ = await _register_raw(client)
+    stolen = r.json()["refresh_token"]  # e.g. a copy of the cookie taken before sign-out
+    assert (await client.post("/api/auth/logout")).status_code == 200
+    client.cookies.clear()
+    assert (await client.post("/api/auth/refresh", json={"refresh_token": stolen})).status_code == 401
+
+
+async def test_rotated_refresh_token_reuse_revokes_all_sessions(client, monkeypatch):
+    from app import refresh_tokens
+    r, _ = await _register_raw(client)
+    client.cookies.clear()
+    old = r.json()["refresh_token"]
+    first = await client.post("/api/auth/refresh", json={"refresh_token": old})
+    assert first.status_code == 200
+    # Two tabs refreshing at the same moment present the same token: allowed within the grace window.
+    assert (await client.post("/api/auth/refresh", json={"refresh_token": old})).status_code == 200
+    # Long after rotation, the old token comes back: a replayed copy. Every session ends.
+    monkeypatch.setattr(refresh_tokens, "REUSE_GRACE_SECONDS", -1)
+    assert (await client.post("/api/auth/refresh", json={"refresh_token": old})).status_code == 401
+    newest = first.json()["refresh_token"]
+    assert (await client.post("/api/auth/refresh", json={"refresh_token": newest})).status_code == 401
+    h = {"Authorization": f"Bearer {first.json()['access_token']}"}
+    assert (await client.get("/api/auth/me", headers=h)).status_code == 401
+
 async def test_logout_clears_cookie_and_logout_all_revokes_tokens(client):
     r, _ = await _register_raw(client)
     access, refresh = r.json()["access_token"], r.json()["refresh_token"]

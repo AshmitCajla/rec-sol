@@ -136,8 +136,12 @@ async def test_runtime_refuses_weak_secret_and_mock_llm_in_production():
               email_backend="smtp", smtp_host="smtp.example.test", app_base_url="https://app.example.test",
               media_encryption_key="A" * 43)
     Settings(**ok).validate_runtime()
-    with pytest.raises(RuntimeError):  # local media storage must be encrypted outside development
-        Settings(**{**ok, "media_encryption_key": ""}).validate_runtime()
+    with pytest.raises(RuntimeError):  # demo (local) recording storage must be encrypted outside development
+        Settings(**{**ok, "media_ephemeral_ok": True, "media_encryption_key": ""}).validate_runtime()
+    with pytest.raises(RuntimeError):  # so must object storage
+        Settings(**{**ok, "media_storage_backend": "s3", "s3_bucket": "b", "media_encryption_key": ""}).validate_runtime()
+    # Local disk without the demo opt-in: recording is off (nothing is stored), so no key is needed to start.
+    Settings(**{**ok, "media_encryption_key": ""}).validate_runtime()
     with pytest.raises(RuntimeError):
         Settings(**{**ok, "media_storage_backend": "s3", "s3_bucket": ""}).validate_runtime()
     # Dev email backends never send, so production refuses them; links must point at the public site.

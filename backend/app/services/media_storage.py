@@ -150,8 +150,9 @@ class S3Storage:
             aws_access_key_id=s.s3_access_key_id or None, aws_secret_access_key=s.s3_secret_access_key or None)
 
     def _put(self, key, data):
-        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ServerSideEncryption="AES256",
-                               ContentType="application/octet-stream")
+        sse = get_settings().s3_server_side_encryption
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType="application/octet-stream",
+                               **({"ServerSideEncryption": sse} if sse else {}))
 
     def _get(self, key):
         try:
@@ -227,3 +228,106 @@ def segment_prefix(org_id, candidate_id, kind: str, segment: int) -> str:
 
 def candidate_prefix(org_id, candidate_id) -> str:
     return f"{get_settings().s3_prefix if get_settings().media_storage_backend == 's3' else ''}{org_id}/{candidate_id}/"
+
+
+# ---------- Honest status: is recording on, and is the storage durable? ----------
+
+_KEY_STATE = {"mismatch": False}
+_HEALTH = {"at": 0.0, "status": None}
+KEY_FP_STATE = "media_key_fingerprint"
+
+
+def key_fingerprint() -> str | None:
+    """A non-reversible identifier of the media key (not the key): detects a replaced key across deploys."""
+    key = _key_bytes()
+    return hashlib.sha256(b"rec-sol/media-key-check/v1" + key).hexdigest()[:16] if key else None
+
+
+def is_durable() -> bool:
+    return get_settings().media_storage_backend == "s3"
+
+
+def recording_active() -> bool:
+    """Recording happens only when the media can be kept as promised to the candidate.
+
+    Outside development/test, local disk counts only when MEDIA_EPHEMERAL_OK is set (it is then labelled demo
+    storage); a replaced encryption key stops new recordings until the mismatch is resolved.
+    """
+    s = get_settings()
+    if not s.recording_enabled or _KEY_STATE["mismatch"]:
+        return False
+    if s.environment in ("development", "test"):
+        return True
+    return is_durable() or s.media_ephemeral_ok
+
+
+async def verify_media_key(db) -> str:
+    """Record the key fingerprint on first use; afterwards refuse to record with a different key.
+
+    Returns "ok", "recorded" (first use), "no_key" or "mismatch". Never prints the key.
+    """
+    from sqlalchemy import select
+    from app.models import AppState
+    fp = key_fingerprint()
+    if fp is None:
+        return "no_key"
+    row = (await db.execute(select(AppState).where(AppState.key == KEY_FP_STATE))).scalar_one_or_none()
+    if row is None:
+        db.add(AppState(key=KEY_FP_STATE, value=fp))
+        await db.commit()
+        _KEY_STATE["mismatch"] = False
+        return "recorded"
+    _KEY_STATE["mismatch"] = row.value != fp
+    if _KEY_STATE["mismatch"]:
+        logger.critical("MEDIA_ENCRYPTION_KEY differs from the key that encrypted existing recordings "
+                        "(fingerprint %s, expected %s). Recording is OFF until the original key is restored.",
+                        fp, row.value)
+        return "mismatch"
+    return "ok"
+
+
+def _probe() -> str:
+    storage = get_storage()
+    if isinstance(storage, S3Storage):
+        storage.client.head_bucket(Bucket=storage.bucket)
+        return "ok"
+    if isinstance(storage, LocalStorage):
+        storage.base.mkdir(parents=True, exist_ok=True)
+        return "ok" if os.access(storage.base, os.W_OK) else "not_writable"
+    return "ok"  # injected test storage
+
+
+async def storage_status(force: bool = False) -> dict:
+    """What recruiters and operators are told about recording storage. Cached for 60 s (probes the bucket)."""
+    s = get_settings()
+    now = time.time()
+    if not force and _HEALTH["status"] is not None and now - _HEALTH["at"] < 60:
+        return _HEALTH["status"]
+    backend = s.media_storage_backend
+    try:
+        reach = await asyncio.to_thread(_probe)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Media storage probe failed: %s", type(e).__name__)
+        reach = f"error: {type(e).__name__}"
+    if not s.recording_enabled:
+        state, detail = "disabled", "Recording is turned off for this deployment."
+    elif _KEY_STATE["mismatch"]:
+        state, detail = "key_mismatch", ("The media encryption key changed. Existing recordings cannot be decrypted "
+                                         "and new recording is off until the original key is restored.")
+    elif reach != "ok":
+        state, detail = "error", "Recording storage is unreachable; uploads will be retried by the browser."
+    elif is_durable():
+        state, detail = "durable", "Recordings are stored encrypted in private object storage."
+    elif recording_active() and s.environment in ("development", "test"):
+        state, detail = "local_dev", "Development storage on this machine's disk."
+    elif recording_active():
+        state, detail = "ephemeral", ("Demo storage: recordings are kept on the server's disk, which is erased on "
+                                      "every redeploy. Configure S3/R2 storage before real hiring.")
+    else:
+        state, detail = "disabled", ("Recording is off: no durable storage is configured "
+                                     "(set MEDIA_STORAGE_BACKEND=s3 with a private bucket).")
+    out = {"backend": backend, "state": state, "durable": is_durable(), "recording_active": recording_active(),
+           "reachable": reach == "ok", "encrypted": _key_bytes() is not None, "detail": detail,
+           "retention_days": min(s.recording_retention_days, 10)}
+    _HEALTH.update(at=now, status=out)
+    return out

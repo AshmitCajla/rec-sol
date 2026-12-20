@@ -480,6 +480,14 @@ class TeamInvitation(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class AppState(Base):
+    """Deployment-wide facts that must survive restarts, e.g. the fingerprint of the media encryption key."""
+    __tablename__ = "app_state"
+    key = Column(String(80), primary_key=True)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

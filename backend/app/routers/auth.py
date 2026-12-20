@@ -16,6 +16,7 @@ from app.database import get_db
 from app.models import User, Organization, UserRole, TeamInvitation, AuditLog
 from app.schemas import UserCreate, UserOut, LoginRequest, TokenResponse
 from app.ratelimit import rate_limit, hit, count
+from app import refresh_tokens
 from app.config import get_settings
 from app.auth import (
     make_password_hash, check_password, create_access_token, create_refresh_token, decode_token, get_current_user,
@@ -105,6 +106,18 @@ async def refresh(request: Request, response: Response, body: RefreshBody | None
     if payload.get("tv", 0) != (user.token_version or 0):
         clear_refresh_cookie(response)
         raise HTTPException(401, "Session expired")
+    state = await refresh_tokens.consume(payload)
+    if state == "revoked":
+        clear_refresh_cookie(response)
+        raise HTTPException(401, "Signed out")
+    if state == "reused":
+        # An already-rotated refresh token came back: someone holds a copy. End every session of this user.
+        user.token_version = (user.token_version or 0) + 1
+        db.add(AuditLog(org_id=user.org_id, user_id=user.id, action="refresh_token_reuse_detected",
+                        target_type="user", target_id=user.id))
+        await db.commit()
+        clear_refresh_cookie(response)
+        raise HTTPException(401, "Session expired. Please sign in again.")
     issued = _issue(response, user)
     if from_cookie:
         # A script on the page can trigger a cookie refresh but must never be able to read the refresh token.
@@ -113,7 +126,15 @@ async def refresh(request: Request, response: Response, body: RefreshBody | None
 
 
 @router.post("/logout")
-async def logout(response: Response):
+async def logout(request: Request, response: Response):
+    token = request.cookies.get(REFRESH_COOKIE)
+    if token:
+        try:
+            payload = decode_token(token)
+            if payload.get("type") == "refresh":
+                await refresh_tokens.revoke(payload)  # a copy of this cookie stops working too
+        except HTTPException:
+            pass  # expired or malformed: nothing to revoke
     clear_refresh_cookie(response)
     return {"status": "signed_out"}
 

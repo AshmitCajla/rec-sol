@@ -277,3 +277,42 @@ def test_media_key_accepts_base64_or_generated_secret(monkeypatch):
     monkeypatch.setattr(s, "media_encryption_key", "too-short")
     with _pytest.raises(m.MediaStorageError):
         m._key_bytes()
+
+
+async def test_production_never_records_to_ephemeral_disk_silently(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "environment", "production")
+    monkeypatch.setattr(s, "media_storage_backend", "local")
+    monkeypatch.setattr(s, "media_ephemeral_ok", False)
+    media_storage._HEALTH["status"] = None
+    assert media_storage.recording_active() is False
+    st = await media_storage.storage_status(force=True)
+    assert st["state"] == "disabled" and not st["durable"] and not st["recording_active"]
+    monkeypatch.setattr(s, "media_ephemeral_ok", True)  # explicit demo opt-in: on, but labelled as such
+    st = await media_storage.storage_status(force=True)
+    assert media_storage.recording_active() and st["state"] == "ephemeral" and "erased" in st["detail"]
+    media_storage._HEALTH["status"] = None
+
+
+async def test_replaced_media_key_stops_recording_and_fails_readiness(client, monkeypatch):
+    from app.models import AppState
+    s = get_settings()
+    async with async_session() as db:
+        await db.execute(AppState.__table__.delete())
+        await db.commit()
+        monkeypatch.setattr(s, "media_encryption_key", base64.b64encode(os.urandom(32)).decode())
+        assert await media_storage.verify_media_key(db) == "recorded"
+        assert await media_storage.verify_media_key(db) == "ok"
+        monkeypatch.setattr(s, "media_encryption_key", base64.b64encode(os.urandom(32)).decode())  # someone replaced it
+        assert await media_storage.verify_media_key(db) == "mismatch"
+    try:
+        assert media_storage.recording_active() is False
+        media_storage._HEALTH["status"] = None
+        r = await client.get("/api/ready")
+        assert r.status_code == 503 and r.json()["media_storage"] == "key_mismatch"
+    finally:
+        media_storage._KEY_STATE["mismatch"] = False
+        media_storage._HEALTH["status"] = None
+        async with async_session() as db:
+            await db.execute(AppState.__table__.delete())
+            await db.commit()

@@ -9,6 +9,7 @@ What a browser can and cannot do, stated plainly:
 Events are signals for a human reviewer, never proof of misconduct, and never part of the score.
 """
 from app.config import get_settings
+from app.services.media_storage import recording_active
 
 
 MODES = ("strict", "standard", "off")
@@ -39,11 +40,11 @@ def required_signals(mode: str, accommodated: bool) -> set[str]:
 
 def records_camera(accommodated: bool) -> bool:
     """The session recording includes camera video in every mode, like a video call; an accommodation waives it."""
-    return get_settings().recording_enabled and not accommodated
+    return recording_active() and not accommodated
 
 
 def _recorded(required: list[str], accommodated: bool) -> list[str]:
-    if not get_settings().recording_enabled:
+    if not recording_active():
         return []
     days = get_settings().recording_retention_days
     return [
@@ -55,7 +56,7 @@ def _recorded(required: list[str], accommodated: bool) -> list[str]:
 
 
 def _not_recorded(required: list[str], accommodated: bool) -> list[str]:
-    recording = get_settings().recording_enabled
+    recording = recording_active()
     return [
         *(["The camera is not used"] if "camera" not in required and not records_camera(accommodated) else
           [] if recording else ["Camera video: shown only to you, never uploaded or recorded"]),

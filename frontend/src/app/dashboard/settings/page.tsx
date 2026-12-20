@@ -89,6 +89,12 @@ export default function SettingsPage() {
         </Section>
 
         <Section title="Recording retention" desc="Interview recordings are deleted permanently and automatically after this many days, including partial and failed uploads.">
+          {r.storage && (
+            <div role="status" className={`rounded-md border px-3 py-2 text-sm ${r.storage.state === "durable" ? "border-emerald-500/30 bg-emerald-500/5" : r.storage.state === "local_dev" ? "border-border bg-muted/40" : "border-amber-500/40 bg-amber-500/10"}`}>
+              <strong>{r.storage.state === "durable" ? "Recording storage: durable" : r.storage.state === "ephemeral" ? "Recording storage: demo only" : r.storage.state === "local_dev" ? "Recording storage: development" : r.storage.state === "disabled" ? "Recording is off" : r.storage.state === "key_mismatch" ? "Recording is off: encryption key changed" : "Recording storage unreachable"}</strong>
+              <span className="text-muted-foreground"> · {r.storage.detail}</span>
+            </div>
+          )}
           <div className="flex items-center gap-4">
             <input type="range" min={1} max={r.max_retention_days} value={days} disabled={!isAdmin} aria-label="Retention in days"
               onChange={(e) => setDays(Number(e.target.value))} className="flex-1" />

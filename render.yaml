@@ -40,12 +40,14 @@ services:
       # Frontend (vercel.app) and API (onrender.com) are different sites, so the refresh cookie must be
       # SameSite=None; Secure to reach the API from the browser.
       - key: REFRESH_COOKIE_SAMESITE
-        value: none
+        value: lax   # sign-in is proxied through the frontend's own origin, so the cookie is first-party
       - key: REFRESH_COOKIE_SECURE
         value: "true"
       # Recordings. The free plan's disk is ephemeral: use S3-compatible storage for anything real.
       - key: MEDIA_STORAGE_BACKEND
-        value: local
+        value: local   # switch to s3 (Cloudflare R2 / AWS S3) for real hiring: documentation/DEPLOYMENT_STORAGE.md
+      - key: MEDIA_EPHEMERAL_OK
+        value: "true"  # demo only: recordings live on the free disk, erased on every deploy; shown as "demo storage"
       - key: MEDIA_ENCRYPTION_KEY
         generateValue: true   # Render generates a random secret once; keep it, or old recordings cannot be decrypted
       - key: RECORDING_RETENTION_DAYS

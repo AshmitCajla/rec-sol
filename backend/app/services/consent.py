@@ -13,6 +13,7 @@ import json
 import re
 from datetime import datetime, timezone
 from app.config import get_settings
+from app.services.media_storage import recording_active
 from app.services import intent as intents
 from app.services.proctoring import required_signals, records_camera
 from app.services.recordings import retention_days
@@ -47,7 +48,7 @@ def disclosure(interview, candidate, org) -> dict:
     mode = interview.proctoring_mode
     accommodated = bool(candidate.proctoring_accommodation)
     required = required_signals(mode, accommodated)
-    recording = s.recording_enabled
+    recording = recording_active()
     days = retention_days(org)
     streams = []
     if recording:

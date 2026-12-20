@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_candidate, get_current_user, get_org_candidate, audit
 from app.config import get_settings
+from app.services.media_storage import recording_active
 from app.database import get_db, async_session
 from app.models import Candidate, Conversation, ConversationState, Interview, Organization, RecordingSegment, User
 from app.ratelimit import hit
@@ -81,7 +82,7 @@ async def upload_chunk(
     candidate: Candidate = Depends(get_current_candidate), db: AsyncSession = Depends(get_db),
 ):
     s = get_settings()
-    if not s.recording_enabled:
+    if not recording_active():
         raise HTTPException(404, "Recording is disabled")
     if kind not in KINDS or not 0 <= segment < 2**62 or not 0 <= seq < 100_000:
         raise HTTPException(400, "Invalid recording chunk")

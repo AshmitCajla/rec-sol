@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # Organisations may choose a shorter or equal period (1..RECORDING_RETENTION_DAYS) in settings; never longer.
     recording_retention_days: int = 7
     recording_enabled: bool = True
+    # Local disk is not durable on most hosts (Render's free disk is wiped on every deploy). Outside development/test,
+    # recording with MEDIA_STORAGE_BACKEND=local is OFF unless this is set, and it is then reported as demo storage.
+    media_ephemeral_ok: bool = False
     recording_max_chunk_bytes: int = 4 * 1024 * 1024
     recording_max_candidate_mb: int = 400
     # What happens to media already captured when a candidate ends the interview early: delete | retain.
@@ -54,6 +57,9 @@ class Settings(BaseSettings):
     s3_access_key_id: str = ""
     s3_secret_access_key: str = ""
     s3_prefix: str = "recordings/"
+    # Header asked of the bucket on every write. AWS S3 and R2 support AES256; some self-hosted stores do not, so it
+    # can be emptied. Chunks are always encrypted by the application first (AES-256-GCM with MEDIA_ENCRYPTION_KEY).
+    s3_server_side_encryption: str = "AES256"
     # 32-byte key (base64) for AES-256-GCM encryption of every media chunk before it is stored. Required in
     # production. Rotating it makes existing media unreadable (it expires within 10 days anyway).
     media_encryption_key: str = ""
@@ -173,8 +179,9 @@ class Settings(BaseSettings):
                 # 'file' and 'console' never send anything; recruiters would believe invitations went out.
                 raise RuntimeError("Outside development/test set EMAIL_BACKEND=smtp and SMTP_HOST "
                                    "(or, for a demo, EMAIL_BACKEND=console with EMAIL_DISABLED_OK=true)")
-            if self.recording_enabled and self.media_storage_backend == "local" and not self.media_encryption_key:
-                raise RuntimeError("MEDIA_ENCRYPTION_KEY is required for local media storage outside development/test")
+            if self.recording_enabled and (self.media_storage_backend == "s3" or self.media_ephemeral_ok) \
+                    and not self.media_encryption_key:
+                raise RuntimeError("MEDIA_ENCRYPTION_KEY is required for recordings outside development/test")
             if self.media_storage_backend == "s3" and not self.s3_bucket:
                 raise RuntimeError("S3_BUCKET is required when MEDIA_STORAGE_BACKEND=s3")
             if self.app_base_url.startswith("http://localhost"):

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings, MAX_RECORDING_RETENTION_DAYS
 from app.models import RecordingChunk, RecordingSegment, AuditLog, Organization
 from app.services.media_storage import (
-    get_storage, seal, open_sealed, chunk_key, candidate_prefix, segment_prefix, MediaStorageError,
+    get_storage, seal, open_sealed, chunk_key, candidate_prefix, segment_prefix, MediaStorageError, storage_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -203,7 +203,8 @@ async def org_retention_summary(db: AsyncSession, org: Organization) -> dict:
             "next_expiry": row[2].isoformat() if row[2] else None,
             "storage_backend": get_settings().media_storage_backend,
             "encrypted_at_rest": bool(get_settings().media_encryption_key) or get_settings().media_storage_backend == "s3",
-            "on_withdrawal": get_settings().recording_on_withdrawal}
+            "on_withdrawal": get_settings().recording_on_withdrawal,
+            "storage": await storage_status()}
 
 
 __all__ = ["retention_days", "get_or_create_segment", "store_chunk", "contiguous_chunks", "read_chunk",

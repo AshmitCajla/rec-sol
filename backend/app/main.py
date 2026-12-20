@@ -23,6 +23,15 @@ async def lifespan(app: FastAPI):
     from app.services.email_service import deliver
     register_local_handler("resume", process_resume_upload)
     register_local_handler("email", deliver)
+    from app.database import async_session
+    from app.services.media_storage import verify_media_key, storage_status
+    try:
+        async with async_session() as db:
+            logging.getLogger(__name__).info("Media key check: %s", await verify_media_key(db))
+        st = await storage_status(force=True)
+        logging.getLogger(__name__).info("Recording storage: %s (%s)", st["state"], st["backend"])
+    except Exception:  # noqa: BLE001 - reported by /api/ready; the API still serves interviews without recording
+        logging.getLogger(__name__).exception("Media storage check failed at startup")
     yield
     await close_redis()
     await engine.dispose()
@@ -100,7 +109,11 @@ async def ready():
             checks["redis"] = "ok"
         except Exception as e:
             checks["redis"] = f"error: {type(e).__name__}"
-    ok = checks["database"] == "ok" and checks["redis"] in ("ok", "not_configured")
+    from app.services.media_storage import storage_status
+    media = await storage_status()
+    checks["media_storage"] = media["state"]
+    # A replaced media key would encrypt new recordings with a key that cannot open the old ones: never route to it.
+    ok = checks["database"] == "ok" and checks["redis"] in ("ok", "not_configured") and media["state"] != "key_mismatch"
     return JSONResponse(status_code=200 if ok else 503, content={"status": "ready" if ok else "degraded", **checks})
 
 

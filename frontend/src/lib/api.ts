@@ -19,6 +19,8 @@ interface RequestOptions {
 let accessToken: string | null = null;
 let refreshing: Promise<string | null> | null = null;
 const AUTH_HEADERS = { "X-Requested-With": "rec-sol" };
+// Same-origin in the browser (see next.config.ts): the refresh cookie is first-party, so Safari keeps the session.
+const AUTH_BASE = typeof window === "undefined" ? API_URL : "";
 
 export const auth = {
   set(token: string | null) {
@@ -35,11 +37,11 @@ export const auth = {
   async logout(everywhere = false): Promise<void> {
     try {
       if (everywhere && accessToken) {
-        await fetch(`${API_URL}/api/auth/logout-all`, {
+        await fetch(`${AUTH_BASE}/api/auth/logout-all`, {
           method: "POST", credentials: "include", headers: { Authorization: `Bearer ${accessToken}`, ...AUTH_HEADERS },
         });
       } else {
-        await fetch(`${API_URL}/api/auth/logout`, { method: "POST", credentials: "include", headers: AUTH_HEADERS });
+        await fetch(`${AUTH_BASE}/api/auth/logout`, { method: "POST", credentials: "include", headers: AUTH_HEADERS });
       }
     } finally {
       accessToken = null;
@@ -64,7 +66,7 @@ async function send(path: string, options: RequestOptions, token: string | null)
   const headers: Record<string, string> = {};
   if (options.body !== undefined && !(options.body instanceof FormData)) headers["Content-Type"] = "application/json";
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  return fetch(`${API_URL}${path}`, {
+  return fetch(`${path.startsWith("/api/auth/") ? AUTH_BASE : API_URL}${path}`, {
     method: options.method || "GET",
     headers,
     // Auth endpoints set or read the refresh cookie; everything else is bearer-only.
@@ -77,7 +79,7 @@ function tryRefresh(): Promise<string | null> {
   // One refresh at a time: parallel 401s share it.
   refreshing ??= (async () => {
     try {
-      const res = await fetch(`${API_URL}/api/auth/refresh`, { method: "POST", credentials: "include", headers: AUTH_HEADERS });
+      const res = await fetch(`${AUTH_BASE}/api/auth/refresh`, { method: "POST", credentials: "include", headers: AUTH_HEADERS });
       if (!res.ok) return null;
       const data = await res.json();
       accessToken = data.access_token;
@@ -349,6 +351,12 @@ export interface CampaignReport {
   leaders: Array<{ candidate_id: string; name: string; score: number; recommendation: string | null; coverage: number | null }>;
 }
 
+export interface RecordingStorageStatus {
+  backend: string; state: "durable" | "ephemeral" | "local_dev" | "disabled" | "error" | "key_mismatch";
+  durable: boolean; recording_active: boolean; reachable: boolean; encrypted: boolean; detail: string;
+  retention_days: number;
+}
+
 export type ImportField = "name" | "first_name" | "last_name" | "email" | "phone" | "experience" | "college" | "resume"
   | "location" | "current_company" | "linkedin";
 export type ImportMapping = Partial<Record<ImportField, number | null>>;
@@ -408,6 +416,7 @@ export interface OrgInfo {
     retention_days: number; max_retention_days: number; deployment_max_days: number; live_segments: number;
     live_bytes: number; next_expiry: string | null; storage_backend: string; encrypted_at_rest: boolean;
     on_withdrawal: string;
+    storage?: RecordingStorageStatus;
   };
   retention: { transcript_days: number; resume_days: number; proctoring_days: number };
   providers: Array<{ name: string; purpose: string }>;
