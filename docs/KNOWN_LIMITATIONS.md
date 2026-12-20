@@ -19,16 +19,16 @@ Kept current with each change. If something isn't listed here or in the test sui
 - The CI workflow exists but has never run: the repository has no git remote.
 
 ## Product
-- Resume parsing handles text PDFs only (no OCR for scans). DOCX is not supported.
+- Resume parsing handles text PDFs, DOCX and scanned PDFs (OCR, English only). Legacy `.doc`, images and multi-column layouts are not specifically handled; OCR text is flagged for careful review. Extraction confidence is a heuristic (whether the value appears verbatim in the resume), not a measured accuracy.
+- Duplicate detection matches the same email or identical file within one interview. The same person with a different email or a re-exported file is not detected.
 - Personalisation uses verified skills and resume text in question phrasing. Follow-ups don't yet reference specific resume claims.
-- The blueprint editor edits question text, competency and removal. It doesn't yet edit expected concepts, rubrics or weights after creation; weights come from the template chosen at creation.
-- No email delivery: recruiters copy invite links manually.
-- An approved blueprint is locked once any candidate has started. Changing it means creating a new interview.
+- Email: SMTP only. "Accepted" means the relay accepted it; bounces, opens and inbox delivery are not tracked (no provider webhooks). Real SMTP sending has been tested only with a stubbed `smtplib`, never against a live relay. Scheduled interview dates are shown in the invitation but nothing enforces them, and reminders are sent manually, not automatically.
+- Blueprint versions are per interview. Edits after approval become a draft of the next version. Candidates are pinned to the version they were invited on or started with, and the comparison view warns when versions are mixed. A version cannot be rolled back to; publish a corrected version instead.
 - Candidate comparison shows the latest evaluation per candidate. Older versions are kept in the database but not shown in the UI.
 
 ## Scale and operations
 - Free-tier providers sustain about 2 interview turns per minute across all candidates (Groq 1,000 output tokens per minute, observed 2026-12-20). Real use needs paid quotas.
 - The circuit breaker is per process: each instance probes a failing provider separately.
-- Bulk resume parsing runs inside the upload request (concurrency 4). 50 resumes on a slow provider can approach proxy timeouts; a queued upload pipeline is a follow-up.
+- Uploaded files are held in Postgres (`resume_uploads.file_bytes`, at most 5 MB each) until parsed. Very large backlogs grow the database until the worker catches up. Object storage would be the next step at scale.
 - No tracing, structured metrics export or alerting, only `/api/metrics` and logs.
 - The evaluation worker's retry state lives in the Redis list. If Redis is lost, queued evaluations are lost, but `POST /candidates/{id}/evaluate` re-queues them.

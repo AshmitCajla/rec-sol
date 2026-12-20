@@ -8,7 +8,9 @@ This is a technical description, **not** a legal assessment. Rec-sol does not cl
 |---|---|---|---|---|
 | Candidate name, email | Identify the candidate and send the invite | `candidates.name`, `candidates.email` (Postgres) | Until erased | Erasure |
 | Resume text, extracted skills and experience | Recruiter review; personalise question wording once HR verifies the profile. Never used in scoring. | `candidates.resume_text`, `resume_skills`, `resume_experience` | **180 days** from upload (`RETENTION_RESUME_DAYS`) | Retention job, erasure |
-| Uploaded PDF bytes | Parsed in memory only | **Not stored** | — | — |
+| Uploaded resume files (PDF, DOCX) | Parsed by the background worker | `resume_uploads.file_bytes`, **only until parsed**. Bytes are deleted as soon as parsing succeeds or the file is a duplicate. Failed files are kept for a retry for at most **7 days**. | Until parsed (max 7 days if failed) | Worker, retention job, erasure |
+| Parsed profile with source snippets and confidence | Show recruiters where each extracted value came from | `candidates.resume_profile` | With the resume (180 days) | Retention job, erasure |
+| Emails (invitations, reminders, completion notices) | Invite candidates; tell recruiters a candidate finished | `email_messages` (recipient, subject, body without the secret link). The personal link is held only until hand-off to the mail server, then cleared. | Until erased | Erasure (recipient, subject and body replaced with `[erased]`) |
 | Interview transcript (questions and answers) | Evaluation evidence and human review | `messages` | **365 days** after completion (`RETENTION_TRANSCRIPT_DAYS`) | Retention job, erasure |
 | Evidence quotes and explanations | Show why a score was given | `evaluation_evidence.evidence_quotes`, `explanation`, `evaluations.summary` | Removed with the transcript | Retention job, erasure |
 | Scores, recommendation, coverage, decision | Hiring record | `evaluations`, `evaluation_evidence.score`, `recruiter_reviews.decision` | Kept; not identifying once the name is erased | Not deleted (decision record) |
@@ -22,6 +24,7 @@ This is a technical description, **not** a legal assessment. Rec-sol does not cl
 ## Third parties that receive candidate data
 - **LLM provider (Groq, then OpenRouter as fallback):** receives the transcript and, for verified profiles, a capped excerpt of resume text, for questioning and evaluation. Their own retention terms apply.
 - **Gnani:** receives candidate audio for STT and question text for TTS, only when configured.
+- **Your SMTP relay:** receives the candidate's name, email and invitation link when invitations are sent.
 
 ## Erasure
 `DELETE /api/candidates/{id}/personal-data` with body `{"reason": "..."}`. Organisation admins only, org-scoped. The candidates page has an **Erase data** button for it.

@@ -146,3 +146,55 @@ Checks:
 - Postgres row-level security: evaluated, not enabled. Every query already filters by org and is covered by the isolation matrix. RLS would need a per-request `SET app.org_id` on pooled connections, which interacts with PgBouncer transaction mode. Revisit together with PgBouncer.
 - Recruiter refresh-token revocation.
 - Moving recruiter tokens out of `localStorage`.
+
+## Phase 2 results: assessment definition, candidate pipeline, invitations
+
+Migration `2b5ce18a2c45` adds:
+- tables `blueprint_versions`, `resume_uploads` and `email_messages`;
+- interview job fields;
+- candidate `stage`, `blueprint_version_id`, `resume_profile`, `invited_at` and `scheduled_for`.
+
+The migration backfills:
+- version 1 for every approved interview;
+- `active` status where a candidate has started;
+- pinning for started candidates;
+- each candidate's stage, derived from their status, evaluation and latest decision.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Job fields: description, seniority, required and optional skills, minimum years, difficulty, expectations. They feed AI blueprint generation. | **VERIFIED** | `test_job_fields_persist_and_validate`; created through the UI in the browser |
+| 2 | Blueprint editor (UI): competencies with weights and descriptions; per question difficulty, weight, time limit, expected concepts, strong-answer description, rubric and follow-ups, with reordering; required coverage | **VERIFIED** (API); UI exercised in the browser (description saved and shown in the preview) | `test_blueprint_editor_fields_preview_and_validation` |
+| 3 | Preview before approval: per-competency coverage and time, over-budget warnings, validation errors | **VERIFIED** | Same test; Preview tab checked in the browser |
+| 4 | Lifecycle `draft → approved → active → completed`. Unapproved or closed assessments accept no candidates. | **VERIFIED** | `test_versions_pin_candidates_and_lifecycle` |
+| 5 | Immutable versions. Edits after approval become the next draft; candidates are pinned to their version for questions, evaluation weights and rubric ID; comparison warns on mixed versions. | **VERIFIED** | `test_versions_pin_candidates_and_lifecycle`; updated `test_blueprint_rules` (the old 409 lock was replaced by versioning). A mutation that ignores the pin fails the test. |
+| 6 | Background resume pipeline. Files are checked synchronously, then parsed by `jobs_worker` with bounded queues (503 when full), atomic claims, 3 attempts with backoff, and a recovery sweep. Progress is shown per batch. | **VERIFIED** (tests and a live worker in the browser) | `test_background_upload_pdf_docx_duplicates_and_progress`, `test_failed_upload_reason_retry_and_recovery` |
+| 7 | DOCX (stdlib, zip-bomb guarded) and OCR for scanned PDFs (Tesseract) | **VERIFIED** | `test_scanned_pdf_is_read_with_ocr` (skipped when Tesseract is absent); a scanned PDF uploaded in the browser was parsed by the real worker with Groq |
+| 8 | Duplicate detection by email or file hash; failure reasons; retry | **VERIFIED** | Same tests |
+| 9 | Profile with per-field confidence and source snippets, skills traced to text, projects, flags; resume text preview; editable | **VERIFIED** (API); seen in the browser | `test_background_upload…`. Confidence is a heuristic, not measured accuracy. |
+| 10 | Pipeline stages with validated transitions. Recruiter actions get 409 on invalid moves; system events never break an interview. Decisions map to Advanced, Hold or Rejected. | **VERIFIED** | `test_pipeline_transitions_are_validated`, `test_decisions_move_pipeline` |
+| 11 | Search, stage and batch filters, pagination with `X-Total-Count` | **VERIFIED** | `test_search_filters_and_total` |
+| 12 | Invitations by email, individually or in bulk: personal link, expiry, optional schedule, reminders, safe resend (60 s cooldown, a new link revokes the old), visible status and failures | **VERIFIED** with the file backend and stubbed SMTP; **NOT VERIFIED against a real SMTP relay** | `test_invitation_email_flow`, `test_bulk_invite_skips_unreviewed_and_emailless`, `test_smtp_failures_retry_then_fail_and_success_is_accepted`; the browser showed "Saved to local dev outbox (not sent)" and the cooldown refusal |
+| 13 | Completion notice to the recruiter, once, never affecting the interview | **VERIFIED** | `test_completion_notifies_recruiter_once` |
+| 14 | Production refuses non-SMTP email and a localhost `APP_BASE_URL` | **VERIFIED** | `test_runtime_refuses_weak_secret_and_mock_llm_in_production` |
+| 15 | Erasure and retention cover uploads, emails and parsed profiles | **VERIFIED** | `test_erasure_also_clears_uploads_and_emails`, `test_retention_purges_only_expired_records` |
+| — | Tenant isolation for all 11 new endpoints | **VERIFIED** | `test_phase2_endpoints_are_tenant_isolated` |
+
+Checks:
+- **Results:**
+  - `pytest`: 58 passed
+  - `alembic check`: clean
+  - the migration down and up on `recsol_test`: OK
+  - frontend `tsc`, `eslint`, `next build`: clean
+- **Mutation check:** ignoring the version pin, skipping the review-before-invite rule and keeping the secret link each made a test fail.
+- **Dev DB:** backed up to `~/recsol-backups/recsol-pre-phase2-202612201102.dump`, then upgraded. 3 candidates, 13 messages, 1 evaluation and 1 review before and after. "Backend Engineer E2E" became `active` v1 with its completed candidate pinned and at stage `advanced`.
+
+**Behaviour changes:**
+- Uploads now return `queued` per file, and candidates appear when the worker finishes. **The `jobs_worker` process must run.**
+- Uploaded candidates start in "Needs review" and cannot be invited until reviewed.
+- Editing a blueprint after candidates have started no longer returns 409; it creates a draft of the next version.
+
+**Not done:**
+- Bounce and delivery webhooks.
+- Automatic reminder scheduling.
+- Calendar integration for scheduled interviews.
+- Object storage for upload files.

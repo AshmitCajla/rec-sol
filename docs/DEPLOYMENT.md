@@ -7,6 +7,7 @@
 | Web/API + WebSocket | `uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-ping-interval 30 --ws-ping-timeout 30` | Horizontally, behind a load balancer that supports WebSockets. Stateless: any instance can serve any candidate. |
 | Retention job | `python -m app.workers.retention`, daily (cron) | 1 scheduled run. Use `--dry-run` to preview. |
 | Evaluation worker | `python -m app.workers.evaluation_worker` | 1+ instances. Separate from web, so long evaluations never block interview turns. |
+| Jobs worker | `python -m app.workers.jobs_worker` | 1+ instances. Parses uploaded resumes (4 at a time per instance) and sends email (8 at a time). Needs `tesseract` installed for scanned PDFs. On start and every 5 minutes it re-queues work left stranded by a crash or a Redis flush; Postgres is the source of truth. |
 | PostgreSQL 16 | managed | Use PgBouncer (transaction mode) once more than a few instances run. |
 | Redis 7 | managed | **Required outside development.** Holds the session registry, global caps, locks, LLM limiter, rate limits and evaluation queue. |
 | Frontend (Next.js) | `next build && next start`, or Vercel | Static and edge. Set `NEXT_PUBLIC_API_URL`. |
@@ -30,6 +31,9 @@
 | `METRICS_TOKEN` | Bearer token for `/api/metrics`. When unset, the endpoint returns 404 outside development and test. |
 | `INVITE_TTL_DAYS`, `CANDIDATE_TOKEN_HOURS`, `LOGIN_FAILURES_PER_ACCOUNT` | Invite lifetime (default 14), candidate session lifetime (default 24), and failed logins allowed per account per 15 min (default 10). |
 | `RETENTION_RESUME_DAYS`, `RETENTION_TRANSCRIPT_DAYS`, `RETENTION_PROCTORING_DAYS` | See `docs/DATA_PRIVACY.md`. `0` disables a category. |
+| `EMAIL_BACKEND=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_STARTTLS`, `EMAIL_FROM` | Required in production: the app refuses to start with the `file` or `console` backends, which never send. Any SMTP relay works (SES, SendGrid, Postmark, Mailgun SMTP). The status "accepted" means the relay accepted the message, not that it reached the inbox; bounce handling is not implemented. Configure SPF, DKIM and DMARC for the sending domain. |
+| `APP_BASE_URL` | Public frontend URL, used in invitation links. Required in production. |
+| `OCR_ENABLED`, `OCR_TESSDATA` | OCR for scanned PDFs (Tesseract via PyMuPDF). Without Tesseract, scanned resumes fail with a clear reason instead of creating empty profiles. |
 
 ## Migrations
 
@@ -82,6 +86,8 @@ cp .env.example .env      # fill in values
 venv/bin/alembic upgrade head
 venv/bin/uvicorn app.main:app --port 8001 --reload
 venv/bin/python -m app.workers.evaluation_worker     # second terminal
+venv/bin/python -m app.workers.jobs_worker           # third terminal: resume parsing and email
+# Emails land in backend/var/outbox/*.eml (EMAIL_BACKEND=file); nothing is sent.
 cd ../frontend && npm install && npm run dev
 ```
 
