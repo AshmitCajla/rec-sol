@@ -12,15 +12,47 @@ interface RequestOptions {
   token?: string | null;
 }
 
-function recruiterToken(): string | null {
-  return typeof window !== "undefined" ? localStorage.getItem("access_token") : null;
-}
+// Recruiter auth. The access token lives only in memory (never localStorage), so an XSS payload cannot read a
+// long-lived credential from storage. The refresh token is an httpOnly cookie set by the API on /api/auth; it is
+// exchanged for a new access token on page load and after a 401. The X-Requested-With header is required by the
+// API for cookie refresh, which a cross-site form post cannot set.
+let accessToken: string | null = null;
+let refreshing: Promise<string | null> | null = null;
+const AUTH_HEADERS = { "X-Requested-With": "rec-sol" };
+
+export const auth = {
+  set(token: string | null) {
+    accessToken = token;
+  },
+  get(): string | null {
+    return accessToken;
+  },
+  /** Restore a session from the refresh cookie. Resolves to null when not signed in. */
+  ensure(): Promise<string | null> {
+    if (accessToken) return Promise.resolve(accessToken);
+    return tryRefresh();
+  },
+  async logout(everywhere = false): Promise<void> {
+    try {
+      if (everywhere && accessToken) {
+        await fetch(`${API_URL}/api/auth/logout-all`, {
+          method: "POST", credentials: "include", headers: { Authorization: `Bearer ${accessToken}`, ...AUTH_HEADERS },
+        });
+      } else {
+        await fetch(`${API_URL}/api/auth/logout`, { method: "POST", credentials: "include", headers: AUTH_HEADERS });
+      }
+    } finally {
+      accessToken = null;
+    }
+  },
+};
 
 async function errorMessage(res: Response): Promise<string> {
   const text = await res.text();
   try {
     const detail = JSON.parse(text).detail;
     if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) return detail.map((d: { msg?: string }) => d.msg ?? "Invalid value").join("; ");
     if (detail?.errors) return `${detail.message}: ${detail.errors.join("; ")}`;
     return JSON.stringify(detail);
   } catch {
@@ -35,23 +67,28 @@ async function send(path: string, options: RequestOptions, token: string | null)
   return fetch(`${API_URL}${path}`, {
     method: options.method || "GET",
     headers,
+    // Auth endpoints set or read the refresh cookie; everything else is bearer-only.
+    credentials: path.startsWith("/api/auth/") ? "include" : "omit",
     body: options.body instanceof FormData ? options.body : options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 }
 
-async function tryRefresh(): Promise<string | null> {
-  const refreshToken = localStorage.getItem("refresh_token");
-  if (!refreshToken) return null;
-  const res = await fetch(`${API_URL}/api/auth/refresh`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  localStorage.setItem("access_token", data.access_token);
-  localStorage.setItem("refresh_token", data.refresh_token);
-  return data.access_token;
+function tryRefresh(): Promise<string | null> {
+  // One refresh at a time: parallel 401s share it.
+  refreshing ??= (async () => {
+    try {
+      const res = await fetch(`${API_URL}/api/auth/refresh`, { method: "POST", credentials: "include", headers: AUTH_HEADERS });
+      if (!res.ok) return null;
+      const data = await res.json();
+      accessToken = data.access_token;
+      return accessToken;
+    } catch {
+      return null;
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -66,17 +103,19 @@ async function requestPage<T>(path: string, options: RequestOptions = {}): Promi
 
 async function authedFetch(path: string, options: RequestOptions = {}): Promise<Response> {
   const usesRecruiterAuth = options.token === undefined;
-  const token = usesRecruiterAuth ? recruiterToken() : (options.token ?? null);
+  let token = usesRecruiterAuth ? accessToken : (options.token ?? null);
+  if (usesRecruiterAuth && !token) token = await tryRefresh();
   let res = await send(path, options, token);
 
-  if (res.status === 401 && usesRecruiterAuth && token) {
+  if (res.status === 401 && usesRecruiterAuth) {
     const fresh = await tryRefresh();
     if (!fresh) {
-      localStorage.removeItem("access_token");
-      localStorage.removeItem("refresh_token");
-      // Plain module (not a component), so router.push is unavailable; a full reload also clears state.
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign("/login");
+      accessToken = null;
+      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+        // Plain module (not a component), so router.push is unavailable; a full reload also clears state.
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+        window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+      }
       throw new ApiError(401, "Session expired");
     }
     res = await send(path, options, fresh);
@@ -109,13 +148,14 @@ export interface Question {
 
 export type BlueprintStatus = "draft" | "approved" | "active" | "completed";
 export type Stage = "needs_review" | "reviewed" | "invited" | "scheduled" | "in_progress" | "completed" | "evaluated"
-  | "advanced" | "hold" | "rejected";
+  | "advanced" | "hold" | "rejected" | "withdrawn";
 export const STAGES: { value: Stage; label: string }[] = [
   { value: "needs_review", label: "Needs review" }, { value: "reviewed", label: "Reviewed" },
   { value: "invited", label: "Invited" }, { value: "scheduled", label: "Scheduled" },
   { value: "in_progress", label: "In progress" }, { value: "completed", label: "Completed" },
   { value: "evaluated", label: "Evaluated" }, { value: "advanced", label: "Advanced" },
   { value: "hold", label: "On hold" }, { value: "rejected", label: "Rejected" },
+  { value: "withdrawn", label: "Withdrawn" },
 ];
 
 export interface JobFields {
@@ -280,6 +320,8 @@ export interface CandidateEntry {
   proctoring_mode: "strict" | "standard" | "off";
   proctoring_accommodation?: boolean;
   proctoring_policy?: ProctoringPolicy;
+  consent_disclosure?: ConsentDisclosure;
+  consent_given?: boolean;
 }
 
 export interface PublicInterview {
@@ -292,14 +334,74 @@ export interface PublicInterview {
 }
 
 export interface RecordingSegment {
+  id: string;
   kind: "session" | "screen";
   segment: string;
   mime: string;
+  status: "recording" | "complete" | "partial" | "deleted";
   chunks: number;
   bytes: number;
-  started_at: string;
-  ended_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  duration_seconds: number | null;
+  retention_days: number;
+  expires_at: string;
+  deleted_at: string | null;
+  deletion_reason: string | null;
   complete: boolean;
+}
+
+export interface ConsentDisclosure {
+  policy_version: string;
+  ai_interviewer: boolean;
+  recording_enabled: boolean;
+  recorded_streams: string[];
+  camera_used: boolean;
+  screen_shared: boolean;
+  microphone_transcribed: boolean;
+  access: string;
+  purpose: string;
+  media_retention_days: number;
+  transcript_retention_days: number;
+  providers: Array<{ name: string; purpose: string }>;
+  on_withdrawal: "delete" | "retain";
+  on_consent_withdrawal: "delete";
+  monitoring: boolean;
+  accommodated: boolean;
+  spoken_text: string;
+  sha256: string;
+}
+
+export interface OrgInfo {
+  id: string;
+  name: string;
+  recording: {
+    retention_days: number; max_retention_days: number; deployment_max_days: number; live_segments: number;
+    live_bytes: number; next_expiry: string | null; storage_backend: string; encrypted_at_rest: boolean;
+    on_withdrawal: string;
+  };
+  retention: { transcript_days: number; resume_days: number; proctoring_days: number };
+  providers: Array<{ name: string; purpose: string }>;
+  consent_policy_version: string;
+}
+
+export interface Member {
+  id: string; email: string; name: string; role: "admin" | "recruiter"; is_active: boolean;
+  last_login_at: string | null; created_at: string | null;
+}
+export interface TeamInvite {
+  id: string; email: string; role: "admin" | "recruiter"; status: "pending" | "accepted" | "revoked" | "expired";
+  expires_at: string; created_at: string | null; invite_link?: string;
+}
+export interface AuditEntry {
+  id: string; action: string; target_type: string | null; target_id: string | null; actor: string | null;
+  meta: Record<string, unknown>; at: string | null;
+}
+
+export interface OrgCandidate {
+  id: string; name: string; email: string | null; interview_id: string; interview_title: string; stage: Stage;
+  created_at: string | null; started_at: string | null; completed_at: string | null; scheduled_for: string | null;
+  score: number | null; recommendation: string | null; coverage: number | null; termination_reason: string | null;
 }
 
 export interface DashboardPerson {
@@ -316,6 +418,15 @@ export interface DashboardPerson {
 }
 
 export interface DashboardSummary {
+  active_jobs: number;
+  total_candidates: number;
+  withdrawn: number;
+  endings: Record<string, number>;
+  pending_evaluation: number;
+  recommendations: Record<string, number>;
+  competency_averages: Array<{ competency: string; avg_score: number; n: number }>;
+  scheduled: Array<DashboardPerson & { scheduled_for: string }>;
+  recent_activity: Array<{ action: string; target_type: string | null; target_id: string | null; at: string | null; by: string | null }>;
   stages: Partial<Record<Stage, number>>;
   completed_last_7_days: number;
   awaiting_decision: DashboardPerson[];
@@ -326,20 +437,63 @@ export interface DashboardSummary {
 
 export const api = {
   dashboard: () => request<DashboardSummary>("/api/dashboard"),
-  listRecordings: (candidateId: string) => request<RecordingSegment[]>(`/api/candidates/${candidateId}/recordings`),
-  fetchRecording: async (candidateId: string, kind: string, segment: string): Promise<Blob> =>
-    (await authedFetch(`/api/candidates/${candidateId}/recordings/${kind}/${segment}`)).blob(),
-  uploadRecordingChunk: async (candidateId: string, token: string, kind: string, segment: number, seq: number,
-                               blob: Blob, mime: string): Promise<void> => {
-    const res = await fetch(`${API_URL}/api/candidates/${candidateId}/recordings/${kind}/${segment}/${seq}`, {
-      method: "POST", body: blob, headers: { Authorization: `Bearer ${token}`, "Content-Type": mime },
-    });
-    if (!res.ok) throw new ApiError(res.status, `Recording upload failed (${res.status})`);
+  orgCandidates: (f: { q?: string; stage?: string; interviewId?: string; recommendation?: string; sort?: string;
+                        order?: "asc" | "desc"; limit?: number; offset?: number }) => {
+    const p = new URLSearchParams();
+    if (f.q) p.set("q", f.q);
+    if (f.stage) p.set("stage", f.stage);
+    if (f.interviewId) p.set("interview_id", f.interviewId);
+    if (f.recommendation) p.set("recommendation", f.recommendation);
+    p.set("sort", f.sort ?? "created");
+    p.set("order", f.order ?? "desc");
+    p.set("limit", String(f.limit ?? 25));
+    p.set("offset", String(f.offset ?? 0));
+    return request<{ total: number; limit: number; offset: number; items: OrgCandidate[] }>(`/api/candidates?${p}`);
   },
+  listRecordings: (candidateId: string) => request<RecordingSegment[]>(`/api/candidates/${candidateId}/recordings`),
+  /** A short-lived signed URL for one segment. It is fetched by the <video> element directly; never stored. */
+  recordingPlayback: async (candidateId: string, segmentId: string): Promise<{ url: string; expires_at: string; mime: string }> => {
+    const r = await request<{ url: string; expires_at: string; mime: string }>(
+      `/api/candidates/${candidateId}/recordings/${segmentId}/playback`, { method: "POST" });
+    return { ...r, url: r.url.startsWith("http") ? r.url : `${API_URL}${r.url}` };
+  },
+  uploadRecordingChunk: async (candidateId: string, token: string, kind: string, segment: number, seq: number,
+                               blob: Blob, mime: string, startedAt?: string): Promise<void> => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, "Content-Type": mime };
+    if (startedAt) headers["X-Segment-Started-At"] = startedAt;
+    const res = await fetch(`${API_URL}/api/candidates/${candidateId}/recordings/${kind}/${segment}/${seq}`, {
+      method: "POST", body: blob, headers,
+    });
+    if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  },
+  completeRecording: async (candidateId: string, token: string, kind: string, segment: number, finalSeq: number | null) => {
+    const res = await fetch(`${API_URL}/api/candidates/${candidateId}/recordings/${kind}/${segment}/complete`, {
+      method: "POST", body: JSON.stringify({ final_seq: finalSeq }),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, keepalive: true,
+    });
+    if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+    return res.json() as Promise<{ status: string }>;
+  },
+
+  org: () => request<OrgInfo>("/api/org"),
+  updateOrgSettings: (data: { name?: string; recording_retention_days?: number }) =>
+    request<OrgInfo>("/api/org/settings", { method: "PATCH", body: data }),
+  members: () => request<Member[]>("/api/org/members"),
+  updateMember: (id: string, data: { role?: "admin" | "recruiter"; is_active?: boolean }) =>
+    request<Member>(`/api/org/members/${id}`, { method: "PATCH", body: data }),
+  teamInvites: () => request<TeamInvite[]>("/api/org/invitations"),
+  inviteMember: (data: { email: string; role: "admin" | "recruiter" }) =>
+    request<TeamInvite>("/api/org/invitations", { method: "POST", body: data }),
+  revokeInvite: (id: string) => request<TeamInvite>(`/api/org/invitations/${id}`, { method: "DELETE" }),
+  auditLog: (limit = 50, offset = 0) => request<AuditEntry[]>(`/api/org/audit?limit=${limit}&offset=${offset}`),
+  teamInviteInfo: (token: string) =>
+    request<{ organization: string; email: string; role: string }>(`/api/auth/team-invite/${token}`, { token: null }),
+  acceptTeamInvite: (token: string, data: { name: string; password: string }) =>
+    request<{ access_token: string }>(`/api/auth/team-invite/${token}/accept`, { method: "POST", body: data, token: null }),
   register: (data: { email: string; name: string; password: string; organization_name?: string }) =>
-    request<{ access_token: string; refresh_token: string }>("/api/auth/register", { method: "POST", body: data, token: null }),
+    request<{ access_token: string }>("/api/auth/register", { method: "POST", body: data, token: null }),
   login: (data: { email: string; password: string }) =>
-    request<{ access_token: string; refresh_token: string }>("/api/auth/login", { method: "POST", body: data, token: null }),
+    request<{ access_token: string }>("/api/auth/login", { method: "POST", body: data, token: null }),
   me: () => request<{ id: string; email: string; name: string; org_id: string; role: string }>("/api/auth/me"),
 
   createInterview: (data: JobFields & {
@@ -463,12 +617,15 @@ export const api = {
       `/api/candidates/by-invite/${inviteToken}`, { token: null }),
   startInviteSession: (inviteToken: string) =>
     request<CandidateEntry>(`/api/candidates/by-invite/${inviteToken}/session`, { method: "POST", token: null }),
-  giveConsent: (candidateId: string, token: string) =>
-    request<{ status: string }>(`/api/candidates/${candidateId}/consent`, { method: "POST", token }),
+  giveConsent: (candidateId: string, token: string, decision: "granted" | "declined" = "granted",
+                method: "button" | "verbal" | "typed" = "button", utterance?: string) =>
+    request<{ status: string; phase?: string }>(`/api/candidates/${candidateId}/consent`,
+      { method: "POST", token, body: { decision, method, utterance } }),
   logViolation: (candidateId: string, token: string, type: string, details?: string) =>
     request<{ status: string }>(`/api/candidates/${candidateId}/violations`, { method: "POST", body: { type, details }, token }),
   getOwnConversation: (candidateId: string, token: string) =>
-    request<{ state: string; paused_reason: string | null; messages: Array<{ role: string; content: string; kind: string | null }> }>(
+    request<{ state: string; phase: string; paused_reason: string | null; termination_reason: string | null;
+      messages: Array<{ role: string; content: string; kind: string | null; at: string | null }> }>(
       `/api/candidates/${candidateId}/conversation`, { token }),
 };
 

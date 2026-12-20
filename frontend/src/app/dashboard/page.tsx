@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, type Interview, type DashboardSummary, type DashboardPerson, type Stage } from "@/lib/api";
+import { api, auth, type Interview, type DashboardSummary, type DashboardPerson, type Stage } from "@/lib/api";
 
 interface User {
   id: string;
@@ -27,6 +27,7 @@ const FUNNEL: Array<{ key: string; label: string; stages: Stage[]; color: string
   { key: "live", label: "Interviewing", stages: ["in_progress"], color: "bg-violet-500" },
   { key: "review", label: "Awaiting decision", stages: ["completed", "evaluated"], color: "bg-amber-500" },
   { key: "decided", label: "Decided", stages: ["advanced", "hold", "rejected"], color: "bg-emerald-500" },
+  { key: "withdrawn", label: "Withdrew", stages: ["withdrawn"], color: "bg-rose-400" },
 ];
 
 type Filter = "all" | "open" | "draft" | "closed";
@@ -71,11 +72,12 @@ export default function DashboardPage() {
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    if (!localStorage.getItem("access_token")) {
-      router.push("/login");
-      return;
-    }
-    Promise.all([api.me(), api.listInterviews(), api.dashboard().catch(() => null)])
+    auth.ensure().then((t) => {
+      if (!t) {
+        router.push("/login");
+        return;
+      }
+      return Promise.all([api.me(), api.listInterviews(), api.dashboard().catch(() => null)])
       .then(([u, list, s]) => {
         setUser(u);
         setInterviews(list);
@@ -83,6 +85,7 @@ export default function DashboardPage() {
       })
       .catch(() => router.push("/login"))
       .finally(() => setLoading(false));
+    });
   }, [router]);
 
   const stages = summary?.stages ?? {};
@@ -101,9 +104,7 @@ export default function DashboardPage() {
   }, [interviews, filter, query]);
 
   const handleLogout = () => {
-    localStorage.removeItem("access_token");
-    localStorage.removeItem("refresh_token");
-    router.push("/login");
+    void auth.logout().finally(() => router.push("/login"));
   };
 
   if (loading) {
@@ -134,7 +135,9 @@ export default function DashboardPage() {
             </Link>
             <div className="hidden md:flex items-center gap-1 text-sm">
               <Link href="/dashboard" className="px-3 py-1.5 rounded-md bg-muted text-foreground">Overview</Link>
-              <Link href="/dashboard/candidates" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Candidates</Link>
+              <Link href="/dashboard/people" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Candidates</Link>
+              <Link href="/dashboard/candidates" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Manage by job</Link>
+              <Link href="/dashboard/settings" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Settings</Link>
               <Link href="/architecture" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Architecture</Link>
             </div>
           </div>
@@ -189,6 +192,70 @@ export default function DashboardPage() {
             </Card>
           ))}
         </div>
+
+        {/* Attention and outcomes, from the database (no sample data) */}
+        {summary && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <Card className="p-5 space-y-3">
+              <h2 className="text-sm font-semibold">Needs attention</h2>
+              <ul className="space-y-2 text-sm">
+                <li className="flex justify-between"><span className="text-muted-foreground">Finished, AI evaluation pending</span><span className="tabular-nums font-medium">{summary.pending_evaluation}</span></li>
+                <li className="flex justify-between"><span className="text-muted-foreground">Withdrew during the interview</span><span className="tabular-nums font-medium">{summary.withdrawn}</span></li>
+                <li className="flex justify-between"><span className="text-muted-foreground">Declined consent</span><span className="tabular-nums font-medium">{summary.endings?.consent_declined ?? 0}</span></li>
+                <li className="flex justify-between"><span className="text-muted-foreground">Withdrew consent (media deleted)</span><span className="tabular-nums font-medium">{summary.endings?.consent_withdrawn ?? 0}</span></li>
+              </ul>
+              {summary.withdrawn > 0 && <Link href="/dashboard/people?stage=withdrawn" className="text-xs text-primary hover:underline">See who withdrew</Link>}
+            </Card>
+            <Card className="p-5 space-y-3">
+              <h2 className="text-sm font-semibold">Upcoming interviews</h2>
+              {summary.scheduled.length ? (
+                <ul className="space-y-2 text-sm">
+                  {summary.scheduled.map((p) => (
+                    <li key={p.id} className="flex justify-between gap-2">
+                      <Link href={`/dashboard/review?interview=${p.interview_id}&candidate=${p.id}`} className="truncate hover:underline">{p.name}</Link>
+                      <span className="text-xs text-muted-foreground shrink-0">{new Date(p.scheduled_for).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-sm text-muted-foreground">Nothing scheduled.</p>}
+            </Card>
+            <Card className="p-5 space-y-3">
+              <h2 className="text-sm font-semibold">AI recommendations <span className="font-normal text-xs text-muted-foreground">(decision support, latest evaluations)</span></h2>
+              {Object.keys(summary.recommendations).length ? (
+                <ul className="space-y-1.5 text-sm">
+                  {Object.entries(summary.recommendations).sort((a, b) => b[1] - a[1]).map(([k, n]) => (
+                    <li key={k} className="flex justify-between"><span className="text-muted-foreground capitalize">{k.replace(/_/g, " ")}</span><span className="tabular-nums font-medium">{n}</span></li>
+                  ))}
+                </ul>
+              ) : <p className="text-sm text-muted-foreground">No evaluations yet.</p>}
+            </Card>
+            {summary.competency_averages.length > 0 && (
+              <Card className="p-5 space-y-3 lg:col-span-2">
+                <h2 className="text-sm font-semibold">Average AI score by competency <span className="font-normal text-xs text-muted-foreground">(assessed answers only; 1 to 5)</span></h2>
+                <ul className="space-y-2">
+                  {summary.competency_averages.map((c) => (
+                    <li key={c.competency} className="grid grid-cols-[10rem_1fr_4rem] items-center gap-3 text-sm">
+                      <span className="truncate capitalize">{c.competency.replace(/_/g, " ")}</span>
+                      <span className="h-2 rounded-full bg-muted overflow-hidden"><span className="block h-full bg-primary/70" style={{ width: `${(c.avg_score / 5) * 100}%` }} /></span>
+                      <span className="text-right tabular-nums text-muted-foreground">{c.avg_score.toFixed(1)} <span className="text-[10px]">n={c.n}</span></span>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            )}
+            <Card className={`p-5 space-y-3 ${summary.competency_averages.length ? "" : "lg:col-span-3"}`}>
+              <h2 className="text-sm font-semibold">Recent activity</h2>
+              {summary.recent_activity.length ? (
+                <ul className="space-y-1.5 text-xs">
+                  {summary.recent_activity.map((a, i) => (
+                    <li key={i} className="flex justify-between gap-2"><span className="truncate">{a.action.replace(/_/g, " ")}{a.by ? ` · ${a.by}` : ""}</span>
+                      <span className="text-muted-foreground shrink-0">{a.at ? new Date(a.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : ""}</span></li>
+                  ))}
+                </ul>
+              ) : <p className="text-sm text-muted-foreground">No activity yet.</p>}
+            </Card>
+          </div>
+        )}
 
         {/* Pipeline funnel */}
         {funnelTotal > 0 && (

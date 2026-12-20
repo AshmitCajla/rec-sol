@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, Suspense } from "react";
+import { useCallback, useEffect, useRef, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { api, type Candidate, type Evaluation, type Interview, type RecordingSegment } from "@/lib/api";
@@ -32,7 +32,7 @@ export default function ReviewPage() {
 
 type Tab = "assessment" | "transcript" | "recording" | "questions" | "profile" | "integrity";
 const TABS: Array<[Tab, string]> = [
-  ["assessment", "Assessment"], ["transcript", "Transcript"], ["recording", "Recording"], ["questions", "Question history"],
+  ["assessment", "Assessment"], ["transcript", "Transcript"], ["recording", "Recording & transcript"], ["questions", "Question history"],
   ["profile", "Profile & resume"], ["integrity", "Integrity timeline"],
 ];
 
@@ -60,69 +60,122 @@ function OverrideForm({ onSubmit }: { onSubmit: (score: number, reason: string) 
   );
 }
 
-function RecordingPanel({ candidateId }: { candidateId: string }) {
+const SEGMENT_LABEL = (s: RecordingSegment) =>
+  s.kind === "screen" ? "Shared screen" : s.mime.startsWith("video") ? "Camera and conversation" : "Conversation audio";
+
+/** Meet-style review: the recording next to the transcript. Clicking a line jumps the player to that moment. */
+function RecordingPanel({ candidateId, transcript, events }: { candidateId: string; transcript: Turn[]; events: Timeline["events"] }) {
   const [segments, setSegments] = useState<RecordingSegment[] | null>(null);
-  const [urls, setUrls] = useState<Record<string, string>>({});
+  const [active, setActive] = useState<string | null>(null);
+  const [src, setSrc] = useState<{ id: string; url: string; expires: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(0);
+  const videoRef = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  const resumeAt = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    const made: string[] = [];
-    api.listRecordings(candidateId).then(async (list) => {
+    api.listRecordings(candidateId).then((list) => {
       if (cancelled) return;
       setSegments(list);
-      for (const s of list) {
-        try {
-          const url = URL.createObjectURL(await api.fetchRecording(candidateId, s.kind, s.segment));
-          made.push(url);
-          if (cancelled) return;
-          setUrls((u) => ({ ...u, [`${s.kind}:${s.segment}`]: url }));
-        } catch {
-          if (!cancelled) setError("Some recordings could not be loaded.");
-        }
-      }
+      const first = list.find((s) => s.status !== "deleted" && s.kind === "session") ?? list.find((s) => s.status !== "deleted");
+      setActive(first?.id ?? null);
     }).catch(() => !cancelled && setSegments([]));
-    return () => {
-      cancelled = true;
-      made.forEach((u) => URL.revokeObjectURL(u));
-    };
+    return () => { cancelled = true; };
   }, [candidateId]);
 
+  // Signed URLs live for minutes: ask for a fresh one when switching segments or after it expires.
+  const load = useCallback(async (id: string, at?: number) => {
+    try {
+      const r = await api.recordingPlayback(candidateId, id);
+      setError(null);
+      resumeAt.current = at ?? null;
+      setSrc({ id, url: r.url, expires: new Date(r.expires_at).getTime() });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The recording could not be loaded.");
+    }
+  }, [candidateId]);
+
+  useEffect(() => {
+    if (!active) return;
+    const t = setTimeout(() => void load(active), 0); // fresh signed URL per segment
+    return () => clearTimeout(t);
+  }, [active, load]);
+
+  const seg = segments?.find((s) => s.id === active) ?? null;
+  const startMs = seg?.started_at ? new Date(seg.started_at).getTime() : null;
+  const offsetOf = (iso: string | null) => (iso && startMs !== null ? (new Date(iso).getTime() - startMs) / 1000 : null);
+
+  const seek = useCallback((seconds: number | null) => {
+    const v = videoRef.current;
+    if (!v || seconds === null || seconds < 0) return;
+    if (src && new Date().getTime() > src.expires - 5000) return void load(src.id, seconds);
+    v.currentTime = seconds;
+    void v.play().catch(() => {});
+  }, [src, load]);
+
   if (segments === null) return <p className="text-sm text-muted-foreground">Loading recordings…</p>;
-  if (!segments.length) return <p className="text-sm text-muted-foreground">No recording for this interview. Recordings exist for interviews taken after recording was enabled, once the candidate consented.</p>;
-  const mins = (s: RecordingSegment) => Math.max(1, Math.round((new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 60000));
+  if (!segments.length) return <p className="text-sm text-muted-foreground">No recording for this interview. A recording exists only when the candidate consented and recording was enabled.</p>;
+  const isVideo = seg?.mime.startsWith("video");
+  const lines = transcript.map((m) => ({ ...m, offset: offsetOf(m.timestamp) }));
+  const playingIdx = lines.reduce((best, l, i) => (l.offset !== null && l.offset <= now ? i : best), -1);
+  const marks = events.filter((e) => e.kind === "proctoring").map((e) => ({ ...e, offset: offsetOf(e.at) }));
+  const duration = seg?.duration_seconds ?? null;
+
   return (
     <div className="space-y-4 text-sm">
-      <p className="text-xs text-muted-foreground">
-        The candidate was told the interview is recorded. Use it together with the transcript and integrity timeline: look for
-        reading from another screen, long silences followed by polished answers, or someone else speaking. These are judgement calls for a person, not proof.
-      </p>
-      {error && <p className="text-xs text-destructive">{error}</p>}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {segments.map((s) => {
-          const key = `${s.kind}:${s.segment}`;
-          const isVideo = s.mime.startsWith("video");
-          return (
-            <div key={key} className="rounded-lg border bg-card p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium">{s.kind === "screen" ? "Shared screen" : isVideo ? "Camera and conversation" : "Conversation audio"}</span>
-                <span className="text-muted-foreground">
-                  {new Date(s.started_at).toLocaleTimeString()} · ~{mins(s)} min · {(s.bytes / 1024 / 1024).toFixed(1)} MB
-                </span>
-              </div>
-              {!urls[key] ? (
-                <div className="h-48 rounded bg-muted animate-pulse" />
-              ) : isVideo ? (
-                <video src={urls[key]} controls preload="metadata" className="w-full rounded bg-black" />
-              ) : (
-                <audio src={urls[key]} controls className="w-full" />
-              )}
-              {!s.complete && <p className="text-[11px] text-amber-400">Part of this recording did not upload (network loss); playback stops at the gap.</p>}
-            </div>
-          );
-        })}
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Recording parts">
+        {segments.map((s) => (
+          <button key={s.id} role="tab" aria-selected={s.id === active} disabled={s.status === "deleted"} onClick={() => setActive(s.id)}
+            className={`rounded-md border px-3 py-1.5 text-xs ${s.id === active ? "bg-primary text-primary-foreground" : "hover:bg-muted"} disabled:opacity-50`}>
+            {SEGMENT_LABEL(s)} · {s.started_at ? new Date(s.started_at).toLocaleTimeString() : "?"}
+            {s.status === "partial" && " · partial"}{s.status === "deleted" && ` · deleted (${pretty(s.deletion_reason ?? "")})`}
+          </button>
+        ))}
       </div>
-      {segments.length > 1 && <p className="text-xs text-muted-foreground">Several parts appear when the page was reloaded or the camera restarted.</p>}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-4">
+        <div className="space-y-2">
+          {error && <p className="text-xs text-destructive">{error}</p>}
+          {!src || src.id !== active ? <div className="aspect-video rounded-lg bg-muted animate-pulse" /> : isVideo ? (
+            <video key={src.url} ref={videoRef} src={src.url} controls preload="metadata" className="w-full rounded-lg bg-black aspect-video"
+              onLoadedMetadata={(e) => { if (resumeAt.current !== null) { e.currentTarget.currentTime = resumeAt.current; resumeAt.current = null; } }}
+              onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
+              onError={() => active && load(active, videoRef.current?.currentTime)} />
+          ) : (
+            <audio key={src.url} ref={videoRef} src={src.url} controls className="w-full"
+              onLoadedMetadata={(e) => { if (resumeAt.current !== null) { e.currentTarget.currentTime = resumeAt.current; resumeAt.current = null; } }}
+              onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
+              onError={() => active && load(active, videoRef.current?.currentTime)} />
+          )}
+          {duration !== null && marks.some((m) => m.offset !== null) && (
+            <div className="relative h-6 rounded bg-muted" aria-label="Integrity events on the timeline">
+              {marks.filter((m) => m.offset !== null && m.offset >= 0 && m.offset <= duration).map((m, i) => (
+                <button key={i} title={`${pretty(m.type)}${m.details ? `: ${m.details}` : ""}`} onClick={() => seek(m.offset)}
+                  className={`absolute top-1 h-4 w-1.5 rounded ${RESTORED.has(m.type) ? "bg-emerald-500" : "bg-amber-500"}`}
+                  style={{ left: `${(m.offset! / duration) * 100}%` }} aria-label={`Jump to ${pretty(m.type)}`} />
+              ))}
+            </div>
+          )}
+          {seg?.status === "partial" && <p className="text-xs text-amber-600">Part of this recording did not upload (network loss or a closed tab). Playback stops at the first gap.</p>}
+          {seg && <p className="text-xs text-muted-foreground">Kept for {seg.retention_days} days; deleted automatically on {new Date(seg.expires_at).toLocaleDateString()}. The link to this video expires after a few minutes and is refreshed when needed.</p>}
+          <p className="text-xs text-muted-foreground">Integrity markers (amber) are technical events such as a tab switch. They are not proof of anything and are never used in the AI score.</p>
+        </div>
+        <ol className="max-h-[32rem] overflow-y-auto rounded-lg border divide-y" aria-label="Transcript, click a line to play from there">
+          {lines.map((m, i) => (
+            <li key={i}>
+              <button onClick={() => seek(m.offset)} disabled={m.offset === null || m.offset < 0}
+                className={`w-full text-left px-3 py-2 hover:bg-muted/60 disabled:cursor-default ${i === playingIdx ? "bg-primary/5 border-l-2 border-primary" : ""}`}>
+                <span className="flex justify-between text-[11px] text-muted-foreground">
+                  <span>{m.role === "candidate" ? "Candidate" : "AI interviewer"}{m.kind && m.kind !== "answer" && m.kind !== "question" ? ` · ${pretty(m.kind)}` : ""}</span>
+                  {m.offset !== null && m.offset >= 0 && <span>{Math.floor(m.offset / 60)}:{String(Math.floor(m.offset % 60)).padStart(2, "0")}</span>}
+                </span>
+                <span className="block mt-0.5">{m.content}</span>
+              </button>
+            </li>
+          ))}
+          {!lines.length && <li className="p-3 text-muted-foreground">No transcript.</li>}
+        </ol>
+      </div>
     </div>
   );
 }
@@ -340,7 +393,7 @@ function CandidateDetail({ candidateId }: { candidateId: string }) {
         </div>
       )}
 
-      {tab === "recording" && <RecordingPanel candidateId={candidateId} />}
+      {tab === "recording" && <RecordingPanel candidateId={candidateId} transcript={transcript} events={timeline?.events ?? []} />}
 
       {tab === "questions" && (
         <ol className="space-y-2 text-sm list-decimal pl-5">
