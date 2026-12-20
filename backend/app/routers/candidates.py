@@ -292,7 +292,7 @@ async def bulk_upload_candidates(
 
     parsed_files = await asyncio.gather(*(parse(f) for f in files))
 
-    batch = CandidateBatch(interview_id=interview.id, name=f"Upload {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC",
+    batch = CandidateBatch(interview_id=interview.id, name=f"Upload {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC",
                            source="bulk_upload", created_by=user.id)
     db.add(batch)
     await db.flush()
