@@ -210,11 +210,30 @@ export interface Evidence {
   status: "assessed" | "not_assessed" | "attempted_unscored";
   attempts?: number | null;
   evidence_quotes: string[];
+  evidence_sources?: Array<{ quote: string; message_id: string | null; sequence_number: number | null; question: string | null }>;
+  rubric_criteria?: string[];
   expected_elements: string[];
   missing_concepts: string[];
   explanation: string | null;
   confidence: string;
 }
+
+export interface AssessmentOverride {
+  id: string; competency: string | null; ai_score: number | null; ai_status: string | null; override_score: number | null;
+  ai_recommendation: string | null; override_recommendation: string | null; reason: string; created_at: string;
+}
+
+export interface AdjustedView {
+  has_overrides: boolean;
+  competencies: Record<string, { score: number | null; status: string; overridden: boolean; reason: string | null; ai_score: number | null; ai_status: string }>;
+  overall_score: number | null;
+  coverage: number;
+  computed_recommendation: string;
+  recommendation: string | null;
+  recommendation_reason: string | null;
+}
+
+export interface TimelineEvent { at: string | null; kind: "proctoring" | "state"; type: string; details: string | null }
 
 export interface Evaluation {
   id: string;
@@ -229,6 +248,11 @@ export interface Evaluation {
   version: number;
   evidence: Evidence[];
   created_at: string;
+  blueprint_version_id?: string | null;
+  flags?: string[];
+  assessment_complete?: boolean;
+  overrides?: AssessmentOverride[];
+  adjusted?: AdjustedView | null;
 }
 
 export interface CandidateEntry {
@@ -340,16 +364,28 @@ export const api = {
     request<Array<{ id: string; type: string; details: string | null; timestamp: string | null }>>(
       `/api/candidates/${candidateId}/violations`),
   getEvaluation: (candidateId: string) => request<Evaluation>(`/api/candidates/${candidateId}/evaluation`),
+  getCandidate: (candidateId: string) => request<Candidate>(`/api/candidates/${candidateId}`),
+  getTimeline: (candidateId: string) =>
+    request<{ events: TimelineEvent[]; state_log_truncated: boolean }>(`/api/candidates/${candidateId}/timeline`),
+  overrideAssessment: (evaluationId: string, data: { competency?: string; score?: number; recommendation?: string; reason: string }) =>
+    request<Evaluation>(`/api/evaluations/${evaluationId}/overrides`, { method: "POST", body: data }),
   requestEvaluation: (candidateId: string) => request<{ status: string }>(`/api/candidates/${candidateId}/evaluate`, { method: "POST" }),
   getComparison: (interviewId: string) =>
     request<{
-      competencies: Record<string, number>;
+      competencies: Record<string, number | null>;
       rubric_version: string | null;
-      warnings: Array<{ code: string; message: string; versions: string[] }>;
+      blueprint_version?: number | null;
+      warnings: Array<{ code: string; message: string; versions?: string[] }>;
       candidates: Array<{
         candidate_id: string; name: string; evaluation_id: string; overall_score: number | null; coverage: number | null;
         recommendation: string | null; decision: string | null; rubric_version: string | null; current_rubric: boolean;
-        scores: Record<string, { score: number | null; status: string; confidence: string }>;
+        assessment_complete?: boolean; blueprint_version?: number | null; flags?: string[];
+        adjusted_overall_score?: number | null; recruiter_recommendation?: string | null;
+        strengths?: string[]; missing_evidence?: string[];
+        scores: Record<string, {
+          score: number | null; status: string; confidence: string; verified_quotes?: number; attempts?: number | null;
+          missing_concepts?: string[]; adjusted_score?: number | null;
+        }>;
       }>;
     }>(`/api/interviews/${interviewId}/comparison`),
   addReview: (evaluationId: string, data: { decision?: string; override_recommendation?: string; feedback: string }) =>
