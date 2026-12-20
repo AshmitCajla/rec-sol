@@ -87,6 +87,26 @@ async def scheduled_cleanup(redis) -> dict | None:
         return None
 
 
+async def scheduled_reminders(redis) -> dict | None:
+    """Automatic candidate reminders (app/services/reminders.py). One replica at a time; never raises."""
+    from app.services.reminders import send_due_reminders
+    interval = max(1, get_settings().reminder_interval_minutes) * 60
+    if redis is not None and not await redis.set("rs:lock:reminders", "1", nx=True, ex=max(60, interval - 30)):
+        return None
+    try:
+        async with async_session() as db:
+            out = await send_due_reminders(db)
+            await db.commit()
+        for email_id in out["email_ids"]:
+            await enqueue("email", email_id)
+        if out["queued"]:
+            logger.info("reminders queued: %s", out["by_kind"])
+        return out
+    except Exception as e:  # noqa: BLE001 - the next run retries; nothing was committed
+        logger.error("reminder run failed: %s", type(e).__name__)
+        return None
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     get_settings().validate_runtime()
@@ -103,6 +123,8 @@ async def main() -> None:
     last_sweep = 0.0
     last_cleanup = -1e9
     cleanup_every = max(1, get_settings().cleanup_interval_minutes) * 60
+    last_reminders = -1e9
+    reminders_every = max(1, get_settings().reminder_interval_minutes) * 60
     logger.info("jobs worker started")
     while not stop.is_set():
         if loop.time() - last_sweep > SWEEP_EVERY:
@@ -111,6 +133,9 @@ async def main() -> None:
         if loop.time() - last_cleanup > cleanup_every:
             last_cleanup = loop.time()
             await scheduled_cleanup(redis)
+        if loop.time() - last_reminders > reminders_every:
+            last_reminders = loop.time()
+            await scheduled_reminders(redis)
         # Only take work we have capacity for (backpressure on the worker side).
         ready = [QUEUES[q] for q, sem in sems.items() if not sem.locked()]
         if not ready:

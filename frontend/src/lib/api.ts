@@ -199,7 +199,17 @@ export interface InviteResult {
   email_status: string | null;
 }
 
-export interface Interview extends JobFields {
+export interface ReminderRules {
+  enabled: boolean; first_after_hours: number; every_hours: number; max_reminders: number;
+  deadline_hours_before: number | null; include_started: boolean;
+}
+
+export interface CampaignSettings {
+  department?: string | null; location?: string | null; language?: string; invite_expiry_days?: number | null;
+  reminder_rules?: Partial<ReminderRules>; expires_at?: string | null;
+}
+
+export interface Interview extends JobFields, CampaignSettings {
   id: string;
   title: string;
   role: string;
@@ -544,8 +554,8 @@ export const api = {
     title: string; role: string; company: string;
     question_bank: Question[]; competency_weights: { competency: string; weight: number }[];
     competency_descriptions: Record<string, string>; required_coverage: number;
-    proctoring_mode: string; time_budget_minutes: number;
-  }>) => request<Interview>(`/api/interviews/${id}`, { method: "PATCH", body: data }),
+    proctoring_mode: string; time_budget_minutes: number; status: string;
+  } & CampaignSettings>) => request<Interview>(`/api/interviews/${id}`, { method: "PATCH", body: data }),
   validateBlueprint: (id: string) => request<{ valid: boolean; errors: string[] }>(`/api/interviews/${id}/blueprint/validation`),
   generateBlueprint: (id: string) => request<Interview>(`/api/interviews/${id}/blueprint/generate`, { method: "POST" }),
   approveBlueprint: (id: string) => request<Interview>(`/api/interviews/${id}/blueprint/approve`, { method: "POST" }),

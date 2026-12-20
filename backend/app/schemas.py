@@ -76,6 +76,29 @@ SENIORITY = "^(intern|junior|mid|senior|staff|principal)$"
 DIFFICULTY = "^(easy|medium|hard)$"
 
 
+# Speech recognition and synthesis are configured and tested for this language only. Adding one means verifying
+# Gnani STT/TTS and the interviewer prompts in it first; until then the API refuses anything else.
+SUPPORTED_LANGUAGES = ("en-IN",)
+
+
+class ReminderRules(BaseModel):
+    """Automatic candidate reminders for one campaign (sent by the jobs worker; see app/services/reminders.py)."""
+    enabled: bool = False
+    first_after_hours: int = Field(default=48, ge=1, le=336)     # after the invitation, if not started
+    every_hours: int = Field(default=72, ge=12, le=336)          # between reminders
+    max_reminders: int = Field(default=2, ge=0, le=5)            # per candidate, all kinds together
+    deadline_hours_before: int | None = Field(default=24, ge=1, le=168)  # one last nudge before the deadline
+    include_started: bool = True                                 # also nudge started-but-unfinished interviews
+
+
+class CampaignFields(BaseModel):
+    department: str | None = Field(default=None, max_length=120)
+    location: str | None = Field(default=None, max_length=120)
+    language: str = Field(default="en-IN", pattern="^(en-IN)$")
+    invite_expiry_days: int | None = Field(default=None, ge=1, le=60)
+    reminder_rules: ReminderRules = ReminderRules()
+
+
 class JobFields(BaseModel):
     description: str | None = Field(default=None, max_length=20000)
     seniority: str | None = Field(default=None, pattern=SENIORITY)
@@ -86,7 +109,7 @@ class JobFields(BaseModel):
     assessment_expectations: str | None = Field(default=None, max_length=5000)
 
 
-class InterviewCreate(JobFields):
+class InterviewCreate(JobFields, CampaignFields):
     title: str = Field(min_length=1, max_length=255)
     role: str = Field(min_length=1, max_length=255)
     company: str = ""
@@ -132,6 +155,11 @@ class InterviewOut(BaseModel):
     required_coverage: float = 0.6
     proctoring_mode: str = "standard"
     question_mode: str = "adaptive"
+    department: str | None = None
+    location: str | None = None
+    language: str = "en-IN"
+    invite_expiry_days: int | None = None
+    reminder_rules: dict = {}
     created_at: datetime
     share_link: str | None = None
     candidate_count: int = 0
@@ -159,6 +187,12 @@ class InterviewUpdate(BaseModel):
     status: InterviewStatus | None = None
     proctoring_mode: str | None = Field(default=None, pattern="^(strict|standard|off)$")
     question_mode: str | None = Field(default=None, pattern="^(adaptive|standardized)$")
+    department: str | None = Field(default=None, max_length=120)
+    location: str | None = Field(default=None, max_length=120)
+    language: str | None = Field(default=None, pattern="^(en-IN)$")
+    invite_expiry_days: int | None = Field(default=None, ge=1, le=60)
+    reminder_rules: ReminderRules | None = None
+    expires_at: datetime | None = None  # campaign deadline; null removes it
 
 
 class CandidateCreate(BaseModel):

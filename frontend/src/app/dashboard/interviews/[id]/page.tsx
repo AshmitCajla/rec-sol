@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, use, useCallback, useEffect, useState } from "react";
+import { CampaignSettingsForm } from "@/components/campaign-settings";
 import { CampaignAnalytics } from "@/components/campaign-analytics";
 import Link from "next/link";
 import { api, type Interview, type Question, type JobFields } from "@/lib/api";
@@ -10,7 +11,7 @@ const small = "rounded-md border border-input bg-background px-2 py-1 text-sm";
 const pretty = (s: string) => s.replace(/_/g, " ");
 const list = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
-type Tab = "blueprint" | "job" | "preview" | "versions";
+type Tab = "blueprint" | "job" | "campaign" | "preview" | "versions";
 type Comp = { name: string; weight: number; description: string };
 
 const STATUS: Record<string, { label: string; style: string }> = {
@@ -295,10 +296,10 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
         <section className="rounded-lg border bg-card">
           <div className="flex items-center justify-between gap-2 border-b px-2">
             <div role="tablist" className="flex">
-              {(["blueprint", "job", "preview", "versions"] as Tab[]).map((t) => (
+              {(["blueprint", "job", "campaign", "preview", "versions"] as Tab[]).map((t) => (
                 <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
                   className={`px-4 py-3 text-sm capitalize border-b-2 ${tab === t ? "border-primary font-medium" : "border-transparent text-muted-foreground"}`}>
-                  {t === "job" ? "Job details" : t}
+                  {t === "job" ? "Job details" : t === "campaign" ? "Campaign" : t}
                 </button>
               ))}
             </div>
@@ -365,6 +366,8 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
             </>
           )}
           {tab === "job" && <JobForm key={refreshKey} interview={interview} busy={busy} onSave={(d) => run(() => api.updateInterview(id, d), "Job details saved.")} />}
+          {tab === "campaign" && <CampaignSettingsForm key={refreshKey} interview={interview}
+            onSaved={(text) => { setMessage({ text }); void load(); }} />}
           {tab === "preview" && <Preview id={id} refreshKey={refreshKey} />}
           {tab === "versions" && <Versions id={id} refreshKey={refreshKey} />}
         </section>

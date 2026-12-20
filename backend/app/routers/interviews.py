@@ -1,5 +1,6 @@
 import secrets
 import uuid
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,7 +73,8 @@ async def create_interview(body: InterviewCreate, request: Request,
         description=body.description, seniority=body.seniority, required_skills=body.required_skills,
         optional_skills=body.optional_skills, min_years_experience=body.min_years_experience,
         difficulty=body.difficulty, assessment_expectations=body.assessment_expectations,
-        blueprint_status="draft",
+        blueprint_status="draft", department=body.department, location=body.location, language=body.language,
+        invite_expiry_days=body.invite_expiry_days, reminder_rules=body.reminder_rules.model_dump(),
     )
     db.add(interview)
     await db.flush()
@@ -171,6 +173,12 @@ async def update_interview(interview_id: uuid.UUID, body: InterviewUpdate, reque
                            user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     interview = await get_org_interview(interview_id, user, db)
     updates = body.model_dump(exclude_unset=True)
+    if "reminder_rules" in updates:
+        updates["reminder_rules"] = body.reminder_rules.model_dump() if body.reminder_rules else {}
+    if updates.get("expires_at") is not None and updates["expires_at"] <= datetime.now(timezone.utc):
+        raise HTTPException(422, "The campaign deadline must be in the future")
+    if "language" in updates and updates["language"] is None:
+        updates.pop("language")
     touched_blueprint = BLUEPRINT_FIELDS & set(updates)
     if touched_blueprint:
         if interview.blueprint_status == "completed":

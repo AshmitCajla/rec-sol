@@ -51,8 +51,14 @@ def _interview_open(interview: Interview) -> None:
         raise HTTPException(400, "Interview is not open yet: the assessment blueprint has not been approved")
 
 
-def _invite_expiry() -> datetime:
-    return datetime.now(timezone.utc) + timedelta(days=get_settings().invite_ttl_days)
+def _invite_expiry(interview: Interview | None = None) -> datetime:
+    """The campaign's invitation expiry (or the deployment default), never later than the campaign deadline."""
+    days = (interview.invite_expiry_days if interview is not None and interview.invite_expiry_days
+            else get_settings().invite_ttl_days)
+    expiry = datetime.now(timezone.utc) + timedelta(days=days)
+    if interview is not None and interview.expires_at and interview.expires_at < expiry:
+        expiry = interview.expires_at
+    return expiry
 
 
 def _public_interview(interview: Interview) -> dict:
@@ -515,7 +521,7 @@ async def _issue_invite(db, candidate: Candidate, interview: Interview, user: Us
     token = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     candidate.invite_token_hash = hash_token(token)
-    candidate.invite_expires_at = _invite_expiry()
+    candidate.invite_expires_at = _invite_expiry(interview)
     candidate.session_epoch = (candidate.session_epoch or 0) + 1
     await sessions.revoke(candidate.id)
     if candidate.stage != "in_progress":
@@ -523,6 +529,9 @@ async def _issue_invite(db, candidate: Candidate, interview: Interview, user: Us
         set_stage(candidate, "scheduled" if scheduled_for else "invited")
         advance_pre_start(await _conversation(db, candidate.id), ConversationState.INVITED)
         candidate.invited_at = candidate.invited_at if reminder else now
+    if reminder:
+        candidate.reminders_sent = (candidate.reminders_sent or 0) + 1
+        candidate.last_reminder_at = now
     path = f"/interview/invite/{token}"
     email = None
     if send_email:

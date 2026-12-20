@@ -152,6 +152,12 @@ class Interview(Base):
     # adaptive: core questions are tailored to the candidate (same competency, concepts and rubric) |
     # standardized: core questions are spoken verbatim from the approved blueprint.
     question_mode = Column(String(20), nullable=False, default="adaptive", server_default="adaptive")
+    # Campaign settings. expires_at above is the campaign deadline.
+    department = Column(String(120))
+    location = Column(String(120))
+    language = Column(String(10), nullable=False, default="en-IN", server_default="en-IN")
+    invite_expiry_days = Column(Integer)  # null: the deployment default (INVITE_TTL_DAYS)
+    reminder_rules = Column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     organization = relationship("Organization", back_populates="interviews")
@@ -214,6 +220,9 @@ class Candidate(Base):
     resume_experience = Column(JSONB, default=list)
     invite_token_hash = Column(String(255), unique=True)
     invite_expires_at = Column(DateTime(timezone=True))
+    reminders_sent = Column(Integer, nullable=False, default=0, server_default="0")  # automatic and manual
+    last_reminder_at = Column(DateTime(timezone=True))
+    deadline_reminded_at = Column(DateTime(timezone=True))
     invited_at = Column(DateTime(timezone=True))
     scheduled_for = Column(DateTime(timezone=True))
     # Recruitment pipeline stage; transitions validated in app/services/pipeline.py.

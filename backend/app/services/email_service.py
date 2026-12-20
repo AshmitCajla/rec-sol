@@ -29,14 +29,14 @@ class EmailDeliveryError(Exception):
 
 
 def invitation_email(candidate_name: str, role: str, company: str | None, minutes: int, expires: datetime,
-                     scheduled_for: datetime | None, reminder: bool) -> tuple[str, str]:
+                     scheduled_for: datetime | None, reminder: bool, note: str = "") -> tuple[str, str]:
     at = f" at {company}" if company else ""
     subject = (f"Reminder: your interview for {role}{at}" if reminder else f"Your interview for {role}{at}")
     when = (f"It is scheduled for {scheduled_for:%d %b %Y, %H:%M} UTC. " if scheduled_for else "")
     body = (
         f"Hello {candidate_name},\n\n"
         f"{'This is a reminder that you' if reminder else 'You'} have been invited to a structured technical "
-        f"interview for the {role} role{at}. {when}It takes about {minutes} minutes and is conducted by an AI "
+        f"interview for the {role} role{at}. {note}{when}It takes about {minutes} minutes and is conducted by an AI "
         f"interviewer; a recruiter reviews every result and makes the decision.\n\n"
         f"Start here: {{link}}\n\n"
         f"This link is personal to you and expires on {expires:%d %b %Y}. "

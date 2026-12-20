@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
     candidate_token_hours: int = 24
     invite_ttl_days: int = 14
+    reminder_interval_minutes: int = 15  # how often the jobs worker looks for due candidate reminders
     login_failures_per_account: int = 10  # per 15 minutes, across all IPs
     metrics_token: str = ""  # bearer token for /api/metrics; required outside development/test
 
