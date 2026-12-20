@@ -3,8 +3,13 @@
 Kept current with each change. If something isn't listed here or in the test suite, don't assume it works.
 
 ## Not verified
-- **Gnani STT/TTS.** No key is configured. The adapter's URL, auth header and response fields were never checked against Gnani's documentation or a live call. Until they are, candidates answer by text and the browser reads questions aloud with Web Speech.
-- **Voice recording in browsers.** `MediaRecorder` MIME selection (`webm/opus` in Chrome and Firefox, `mp4` in Safari) is implemented, but no real audio was sent through STT.
+- **Gnani STT/TTS: never called live.** The adapter follows Gnani's official docs (docs.gnani.ai, read 2026-12-20) and passes tests against a local fake that implements that contract. No call has been made to the real service because no key is configured. Until one is, candidates answer by text and the browser reads questions aloud.
+- **Gnani concurrency.** The docs show a 429 "Only 1 active request is allowed at a time", with real limits depending on the plan. `GNANI_STT_CONCURRENCY` and `GNANI_TTS_CONCURRENCY` default to 1 and must be set to your plan's limit. At 1, voice turns queue across the whole deployment.
+- **Voice is turn-based, not streaming.** The whole answer is uploaded when the candidate clicks Stop. Gnani's realtime WebSocket STT and SSE TTS are not used. Answers over 30 s are split into 28 s chunks, so a word cut at a boundary can be mis-transcribed.
+- **Browser audio.** Recordings are converted in the browser to 16 kHz mono WAV, because Gnani does not accept WebM. Conversion was checked in Chromium (WebM/Opus). Safari (MP4) and Firefox were not tested, and no real microphone was used: the browser pane blocks microphone and camera.
+- **Interruption** means clicking Speak while the interviewer is talking. There is no automatic voice-activity detection.
+- **The speaker test** uses the browser's voice, not the Gnani voice.
+- **Latency figures** come from recorded turns only. None have been recorded against live Gnani.
 - **Camera and screen-share permissions on real browsers.** The browser pane used for testing has no camera, so the end-to-end run used an accommodation. Fullscreen, camera, `getDisplayMedia` and pause/resume on signal loss are covered at the server level by integration tests, but not on real Chrome, Firefox or Safari.
 - **Evaluation consistency against human-reviewed examples.** The deterministic safeguards are unit tested (quote verification, not-assessed handling, weighted scores). There is no labelled set of human-scored interviews yet, so agreement with human reviewers is **unmeasured**. Build a set of 30 to 50 human-scored transcripts before relying on recommendations.
 - **20k on separate machines.** See `LOAD_TEST.md`: one of three single-host runs lost 11% of idle sockets under CPU saturation.

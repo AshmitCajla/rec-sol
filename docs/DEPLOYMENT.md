@@ -22,7 +22,7 @@
 | `REDIS_URL` | `redis://…` or `rediss://…` |
 | `CORS_ORIGINS` | JSON list with your frontend origin only, e.g. `["https://app.example.com"]` |
 | `GROQ_API_KEY`, `OPENROUTER_API_KEY` | At least one. Never commit them. |
-| `GNANI_API_KEY`, `GNANI_STT_URL`, `GNANI_TTS_URL` | Optional. Without them candidates answer by text and questions are read by the browser. **The Gnani adapter is unverified;** check its request and response format against Gnani's docs before enabling it. |
+| `GNANI_API_KEY`, `GNANI_BASE_URL`, `GNANI_STT_*`, `GNANI_TTS_*` | Optional. Without a key candidates answer by text and the browser reads questions aloud. Built to the official contract (docs.gnani.ai) and tested against a local fake; **not yet verified against the live service.** `GNANI_STT_CONCURRENCY`/`GNANI_TTS_CONCURRENCY` must match your plan (the docs show one active request at a time). |
 | `LLM_MAX_CONCURRENCY` | Global in-flight LLM calls across all instances. Set it to what your provider quota sustains. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Per process. Budget: `instances × (pool + overflow) + workers × (pool + overflow) < Postgres max_connections` (or PgBouncer's client limit). |
 | `DB_DISABLE_PREPARED_STATEMENTS=true` | Required behind PgBouncer in transaction mode. |

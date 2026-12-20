@@ -31,7 +31,7 @@ Priority classes:
 | Quote verification, `not_assessed` → NULL score, weighted overall, coverage gate | VERIFIED | `tests/test_evaluation.py` |
 | Recruiter decisions advance/hold/reject with mandatory feedback, audited | VERIFIED (API), browser e2e once | `routers/evaluations.py`, `RecruiterReviewCreate.feedback min_length=1` |
 | Redis rate limits, LLM limiter, session registry, eval queue | VERIFIED under load (mock LLM) | `docs/LOAD_TEST.md` |
-| Gnani STT/TTS | BLOCKED (no key); adapter shape unverified | `services/stt_service.py`, `tts_service.py` |
+| Gnani STT/TTS | Built to the official docs and tested against a local fake. Live: BLOCKED (no key). See Phase 4 results | `services/stt_service.py`, `tts_service.py` |
 
 ## 2. Outstanding defects found in this audit
 
@@ -238,3 +238,56 @@ Checks:
 - Core questions are no longer reworded by the LLM. This makes them consistent and saves one LLM call per turn.
 - The WebSocket `state` field now reports `speaking`, `reconnecting` and the other new states. Existing clients treat unknown states as listening.
 - Evidence rows carry `attempts` and may have status `attempted_unscored`.
+
+## Phase 4 results: voice
+
+**Contract source:** Gnani's official docs (docs.gnani.ai, read 2026-12-20).
+
+| Item | Detail |
+|---|---|
+| Base URL | `https://api.vachana.ai` |
+| Auth | `X-API-Key-ID` header |
+| STT | `POST /stt/v3`, multipart (`audio_file`, `language_code`, `model`, `format`) |
+| STT input | WAV, MP3, OGG, FLAC, AAC or M4A; at most 30 s per request |
+| STT response | JSON `{success, request_id, transcript, …}` |
+| TTS | `POST /api/v1/tts/inference`, JSON (`text` ≤ 2048, `model`, `voice`, `language`, `audio_config`) |
+| TTS response | raw audio bytes |
+| Errors | `{success:false, error:{type,message}}`; 429 `{detail:{error_code:"RATE_LIMITED"}}`; 504 `UPSTREAM_TIMEOUT` |
+| Rate limit | one active request at a time in the docs' example; actual limit by plan |
+| Streaming | realtime WebSocket STT and SSE TTS exist; this build doesn't use them |
+
+**Key:** none available.
+- `backend/.env` has `GNANI_API_KEY` empty.
+- The Alaap project's code and env files are no longer on this machine, and its key does not appear in any saved session log.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | STT and TTS adapters rewritten to the documented endpoints, auth, request and response shapes; old guessed URLs removed | **IMPLEMENTED**, verified against the fake only | `test_stt_request_matches_documented_contract`, `test_tts_request_matches_documented_contract` (`tests/fake_gnani.py` checks requests the way the docs describe) |
+| 2 | Live Gnani calls | **BLOCKED** | No API key |
+| 3 | Answers over 30 s split into ≤28 s chunks and joined in order; answers over 10 min rejected | **VERIFIED** (against the fake) | `test_long_answers_are_split_under_the_30s_limit_and_joined_in_order`, `test_split_wav_rejects_unsupported_audio` |
+| 4 | Bounded retries: one retry on 429/5xx or transport error; 401/403/400 not retried; per-deployment concurrency limit with queue timeout | **VERIFIED** (against the fake) | `test_stt_errors_never_become_text` |
+| 5 | STT failure, an empty transcript, or malformed audio is never stored or scored as an answer. The candidate gets a message and a text fallback; the same question stays open | **VERIFIED** | `test_stt_failure_offers_text_and_stores_nothing`, `test_voice_unavailable_without_key` |
+| 6 | TTS failure falls back to the browser's voice; question text is always shown | **VERIFIED** (server side) | `test_tts_request_matches_documented_contract`, `test_voice_unavailable_without_key` |
+| 7 | Latency recorded per turn for STT, LLM, TTS and end to end (`turn_metrics`, no transcript text), with p50/p95 in `/api/metrics` | **VERIFIED** with the fake and the mock LLM | `test_voice_turn_records_stt_llm_tts_and_end_to_end_latency` |
+| 8 | Browser converts recordings to 16 kHz mono WAV | **VERIFIED** in Chromium | A 2 s WebM/Opus 48 kHz stereo recording became 16 kHz mono with the same duration and signal |
+| 9 | Clear states: Listening → Transcribing → Thinking → Speaking → Waiting (`aria-live`); recording indicator | **IMPLEMENTED** | Server sends `status: transcribing` then `processing` (test checks the order). Not seen live: the browser pane blocks the camera this QA interview requires |
+| 10 | Microphone permission messages (blocked, missing, unsupported) with automatic switch to text input | **PARTIALLY VERIFIED** | Blocked-microphone message seen in the browser pane. Recording with a real microphone not tested |
+| 11 | Speaker and microphone check before the interview; repeat question replayed locally (doesn't count as a request); Speak interrupts the interviewer; 5-minute recording cap | **IMPLEMENTED** | Sound check seen in the browser; the rest needs a real microphone |
+| 12 | Network recovery: an answer recorded while disconnected is sent after reconnect, with the same turn id (no duplicate) | **IMPLEMENTED** | Existing reconnect and idempotency tests cover the server side |
+
+**Checks:**
+- **Results:**
+  - `pytest`: 80 passed (3 consecutive runs)
+  - migration `df4f75a84307` down and up on `recsol_test` and `alembic check`: clean
+  - frontend `tsc`, `eslint`, `next build`: clean
+- **Mutation check:** two mutations, each caught by the tests:
+  - turning an STT error into answer text;
+  - raising the chunk size above Gnani's 30 s limit.
+- **Dev DB:** backed up to `~/recsol-backups/recsol-pre-phase4-202612201454.dump`, then upgraded. 4 candidates, 23 messages and 2 evaluations before and after.
+- **Synthetic QA candidate added for the browser check:** "Dev Voice QA (synthetic)".
+
+**To verify live:**
+1. Put the key in `backend/.env` as `GNANI_API_KEY`.
+2. Set `GNANI_STT_CONCURRENCY` and `GNANI_TTS_CONCURRENCY` to your plan's limits.
+3. Run one interview with a real microphone in Chrome and Safari.
+4. Read `turn_latency_ms_24h` from `/api/metrics`.
