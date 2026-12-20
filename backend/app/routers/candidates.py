@@ -19,6 +19,7 @@ from app.models import (
 from app.services.email_service import invitation_email, queue_email, recent_email_exists
 from app.services.jobs import enqueue, ensure_capacity
 from app.services.pipeline import set_stage, STAGES
+from app.services.conversation_state import advance_pre_start
 from app.services.resume_pipeline import sniff, file_digest
 from app.services.privacy import erase_candidate
 from app.ratelimit import rate_limit, hit
@@ -64,6 +65,10 @@ def _public_interview(interview: Interview) -> dict:
     }
 
 
+async def _conversation(db: AsyncSession, candidate_id) -> Conversation:
+    return (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate_id))).scalar_one()
+
+
 async def _new_candidate(db: AsyncSession, interview_id, name: str, email: str, **extra) -> tuple[Candidate, str]:
     invite_token = secrets.token_urlsafe(32)
     candidate = Candidate(interview_id=interview_id, name=name, email=email or None,
@@ -71,7 +76,10 @@ async def _new_candidate(db: AsyncSession, interview_id, name: str, email: str, 
                           session_epoch=0, **extra)
     db.add(candidate)
     await db.flush()
-    db.add(Conversation(candidate_id=candidate.id))
+    conv = Conversation(candidate_id=candidate.id, state=ConversationState.CREATED)
+    if extra.get("invited_at"):
+        advance_pre_start(conv, ConversationState.INVITED)
+    db.add(conv)
     await db.flush()
     return candidate, invite_token
 
@@ -111,6 +119,7 @@ async def register_via_share_link(share_token: str, body: CandidateCreate, db: A
 
     candidate, _ = await _new_candidate(db, interview.id, body.name.strip(), body.email.strip(),
                                         stage="invited", invited_at=datetime.now(timezone.utc))
+    advance_pre_start(await _conversation(db, candidate.id), ConversationState.WAITING)
     return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
             "candidate_name": candidate.name, **_public_interview(interview)}
 
@@ -149,6 +158,7 @@ async def get_candidate_by_invite(invite_token: str, db: AsyncSession = Depends(
 @router.post("/candidates/by-invite/{invite_token}/session", dependencies=[Depends(rate_limit("invite_session", 20))])
 async def start_invite_session(invite_token: str, db: AsyncSession = Depends(get_db)):
     candidate, interview = await _candidate_by_invite(db, invite_token)
+    advance_pre_start(await _conversation(db, candidate.id), ConversationState.WAITING)
     return {"candidate_id": str(candidate.id), "session_token": create_candidate_token(candidate),
             "candidate_name": candidate.name, "proctoring_accommodation": candidate.proctoring_accommodation,
             **_public_interview(interview)}
@@ -159,8 +169,7 @@ async def give_consent(candidate: Candidate = Depends(get_current_candidate), db
     if candidate.consent_given_at is None:
         candidate.consent_given_at = datetime.now(timezone.utc)
     conv = (await db.execute(select(Conversation).where(Conversation.candidate_id == candidate.id))).scalar_one()
-    if conv.state == ConversationState.CREATED:
-        conv.state = ConversationState.CONSENT
+    advance_pre_start(conv, ConversationState.CONSENT)
     return {"status": "consent_recorded"}
 
 
@@ -443,6 +452,7 @@ async def _issue_invite(db, candidate: Candidate, interview: Interview, user: Us
     if candidate.stage != "in_progress":
         candidate.scheduled_for = scheduled_for
         set_stage(candidate, "scheduled" if scheduled_for else "invited")
+        advance_pre_start(await _conversation(db, candidate.id), ConversationState.INVITED)
         candidate.invited_at = candidate.invited_at if reminder else now
     path = f"/interview/invite/{token}"
     email = None

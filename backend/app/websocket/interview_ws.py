@@ -11,6 +11,7 @@ from app.auth import candidate_claims, check_candidate_session
 from app.database import async_session
 from app.models import Candidate, Conversation, Interview
 from app.services.ai_interviewer import interview_engine, InterviewError, TurnResult
+from app.services.conversation_state import InvalidStateTransition
 from app.services.eval_queue import enqueue_evaluation
 from app.services.email_service import notify_completion
 from app.services.llm_service import ProviderBusy, LLMUnavailable
@@ -142,6 +143,10 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                     await websocket.send_json({"type": "paused" if missing else "resumed", "missing": missing, "state": state})
                     continue
 
+                if msg_type == "speaking_done":
+                    await interview_engine.acknowledge_spoken(cid)
+                    continue
+
                 if msg_type == "start_interview":
                     async with sessions.candidate_lock(cid):
                         result = await interview_engine.start(cid)
@@ -194,6 +199,8 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
             except LockBusy:
                 await websocket.send_json({"type": "busy", "turn_id": data.get("turn_id"), "for": msg_type, "retry_after": 2,
                                            "message": "Still processing your previous answer..."})
+            except InvalidStateTransition as e:
+                await websocket.send_json({"type": "error", "code": e.code, "message": str(e), "turn_id": data.get("turn_id")})
             except InterviewError as e:
                 await websocket.send_json({"type": "error", "code": e.code, "message": str(e), "turn_id": data.get("turn_id")})
             except (PoolTimeout, OperationalError, InterfaceError):

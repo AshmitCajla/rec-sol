@@ -126,7 +126,7 @@ async def test_reconnect_resumes_without_losing_progress(client, live_server):
     await asyncio.sleep(0.2)
     before = await message_count(cid)
     async with Session(live_server, cid, token) as s:
-        assert s.connected["state"] == "paused"
+        assert s.connected["state"] == "reconnecting"
         await s.send(type="start_interview")
         resumed = await s.recv()
         assert resumed["replayed"] and q2["text"] in resumed["text"]

@@ -27,14 +27,20 @@ class CandidateStatus(str, enum.Enum):
 
 
 class ConversationState(str, enum.Enum):
+    """Transitions are validated in app/services/conversation_state.py; never assign .state directly."""
     CREATED = "created"
-    WAITING = "waiting"
-    CONSENT = "consent"
-    ASKING = "asking"
+    INVITED = "invited"
+    WAITING = "waiting"  # candidate opened their link; consent not yet given
+    CONSENT = "consent"  # consent recorded; interview not started
+    ACTIVE = "active"
+    SPEAKING = "speaking"  # interviewer turn delivered, being played to the candidate
     LISTENING = "listening"
     PROCESSING = "processing"
-    PAUSED = "paused"
+    PAUSED = "paused"  # proctoring requirement missing
+    RECONNECTING = "reconnecting"  # connection lost mid-interview
     COMPLETED = "completed"
+    FAILED = "failed"
+    ASKING = "asking"  # legacy, unused; kept so old rows still load
 
 
 class InterviewStatus(str, enum.Enum):
@@ -233,6 +239,13 @@ class Conversation(Base):
     question_started_at = Column(DateTime(timezone=True))
     # {competency: {"questions": n, "answers": n, "followups": n}}
     coverage = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    # Repeat/clarify requests for the current question (bounded); resume-claim probes asked so far.
+    current_clarifications = Column(Integer, nullable=False, default=0, server_default="0")
+    claim_probes = Column(Integer, nullable=False, default=0, server_default="0")
+    probed_claims = Column(JSONB, nullable=False, default=list, server_default="[]")
+    # Last 50 transitions: [{"from", "to", "at", "reason"}]
+    state_log = Column(JSONB, nullable=False, default=list, server_default="[]")
+    failure_reason = Column(String(300))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     candidate = relationship("Candidate", back_populates="conversation")
@@ -297,7 +310,9 @@ class EvaluationEvidence(Base):
     weight = Column(Float, nullable=False)
     # NULL when not assessed; never a placeholder number.
     score = Column(Integer)
+    # assessed | not_assessed (never asked or answered) | attempted_unscored (answered, but no verifiable score)
     status = Column(String(20), nullable=False, default="assessed", server_default="assessed")
+    attempts = Column(Integer)  # candidate answers for this competency, regardless of quality
     evidence_quotes = Column(JSONB, default=list)
     expected_elements = Column(JSONB, default=list)
     missing_concepts = Column(JSONB, default=list)

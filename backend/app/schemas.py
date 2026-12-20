@@ -232,6 +232,7 @@ class EvidenceOut(BaseModel):
     weight: float
     score: int | None
     status: str = "assessed"
+    attempts: int | None = None
     evidence_quotes: list
     expected_elements: list
     missing_concepts: list
@@ -289,12 +290,23 @@ class LLMQuestionSelection(BaseModel):
 
 
 class LLMAnswerAnalysis(BaseModel):
-    quality: str = Field(description="strong, partial, or weak")
+    quality: str = Field(description="strong, partial, weak, or ambiguous")
     concepts_demonstrated: list[str]
     concepts_missing: list[str]
     should_follow_up: bool
     follow_up_question: str | None = None
-    reasoning: str
+    reasoning: str = ""
+
+    @field_validator("quality", mode="before")
+    @classmethod
+    def _quality(cls, v):
+        v = str(v or "").strip().lower()
+        return v if v in ("strong", "partial", "weak", "ambiguous") else "unknown"
+
+    @field_validator("concepts_demonstrated", "concepts_missing", mode="before")
+    @classmethod
+    def _concepts(cls, v):
+        return [str(x)[:100] for x in (v or [])][:20]
 
 
 class LLMEvaluationScore(BaseModel):

@@ -20,7 +20,8 @@ async def test_fabricated_quotes_are_rejected():
     ])
     result = post_process(llm, {"problem_solving": 1.0}, turns)
     row = result["rows"][0]
-    assert row["status"] == "not_assessed" and row["score"] is None
+    # Answered, so not "never assessed"; but the score is withheld because no quote could be verified.
+    assert row["status"] == "attempted_unscored" and row["score"] is None and row["attempts"] == 1
     assert result["overall"] is None
     assert result["recommendation"] == Recommendation.INSUFFICIENT_DATA
 
