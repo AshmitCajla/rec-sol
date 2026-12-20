@@ -71,6 +71,9 @@ async def recent_email_exists(db, candidate_id, kinds: tuple[str, ...]) -> bool:
 
 def queue_email(db, *, org_id, to_email: str, subject: str, body: str, kind: str, link: str | None,
                 candidate_id=None, created_by=None, interview_id=None) -> EmailMessage:
+    # Names and titles come from recruiters and spreadsheets: a line break in a header would make delivery fail
+    # forever (Python refuses it, so it cannot inject headers). Fold all whitespace in single-line fields.
+    subject, to_email = " ".join(subject.split())[:300], to_email.strip()
     msg = EmailMessage(org_id=org_id, candidate_id=candidate_id, interview_id=interview_id, kind=kind, to_email=to_email, subject=subject,
                        body_text=body, secret_link=link, status="queued", created_by=created_by)
     db.add(msg)

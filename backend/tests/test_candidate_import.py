@@ -103,3 +103,17 @@ async def test_rejects_bad_files(client):
     assert r.status_code == 422
     r = await client.post(url, headers=hr, files={"file": ("big.csv", b"a,b\n" + b"x,y\n" * 2_000_000, "text/csv")})
     assert r.status_code == 422 and "5 MB" in r.json()["detail"]
+
+
+def test_cells_lose_control_characters_and_subjects_stay_single_line():
+    from app.services.candidate_import import _cell
+    from app.services.email_service import queue_email
+    assert _cell("Asha\r\nBcc: x@example.com\t ") == "Asha Bcc: x@example.com"
+
+    class _DB:
+        def add(self, m):
+            self.m = m
+    db = _DB()
+    queue_email(db, org_id=None, to_email=" a@x.io ", subject="Interview\r\nBcc: v@x.io", body="b", kind="invitation",
+                link=None)
+    assert db.m.subject == "Interview Bcc: v@x.io" and db.m.to_email == "a@x.io"

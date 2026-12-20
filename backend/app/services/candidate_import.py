@@ -51,7 +51,8 @@ def _cell(v) -> str:
         return ""
     if isinstance(v, float) and v.is_integer():
         v = int(v)
-    return str(v).strip()[:MAX_CELL]
+    # Control characters (line breaks inside a cell, NUL, tabs) are never meaningful in these fields.
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(v)).split())[:MAX_CELL]
 
 
 def read_table(data: bytes, filename: str) -> tuple[list[str], list[list[str]]]:
