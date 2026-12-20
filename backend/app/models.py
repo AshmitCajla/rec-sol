@@ -3,7 +3,7 @@ import enum
 from datetime import datetime
 from sqlalchemy import (
     Column, String, Integer, BigInteger, Float, Boolean, DateTime, Text, ForeignKey, LargeBinary,
-    Enum as SAEnum, UniqueConstraint, Index, func
+    Enum as SAEnum, UniqueConstraint, Index, func, text
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
@@ -152,6 +152,25 @@ class Interview(Base):
     # adaptive: core questions are tailored to the candidate (same competency, concepts and rubric) |
     # standardized: core questions are spoken verbatim from the approved blueprint.
     question_mode = Column(String(20), nullable=False, default="adaptive", server_default="adaptive")
+    # ---- Hiring campaign (one job opening, its candidate list, invitations and reporting) ----
+    department = Column(String(255))
+    location = Column(String(255))
+    max_years_experience = Column(Integer)
+    interview_language = Column(String(20), nullable=False, default="en-IN", server_default="en-IN")
+    # Last day candidates can take the interview; invitations never outlive it.
+    deadline_at = Column(DateTime(timezone=True))
+    invite_ttl_days = Column(Integer)  # NULL = INVITE_TTL_DAYS
+    support_email = Column(String(255))
+    # Structured assessment plan drawn from the job description (competencies, knowledge areas, resume claims
+    # to verify ...). Recruiter-editable; recruiter text, never candidate data.
+    job_analysis = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    # draft -> launched (invitations going out) -> closed (deadline passed or closed by a recruiter)
+    campaign_status = Column(String(20), nullable=False, default="draft", server_default="draft")
+    launched_at = Column(DateTime(timezone=True))
+    launched_by = Column(UUID(as_uuid=True), ForeignKey("users.id", name="fk_interviews_launched_by"))
+    closed_at = Column(DateTime(timezone=True))
+    # Extra recipients of the campaign summary (the campaign owner always receives it).
+    report_recipients = Column(JSONB, nullable=False, default=list, server_default="[]")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     organization = relationship("Organization", back_populates="interviews")
@@ -225,6 +244,17 @@ class Candidate(Base):
     # Bumped to revoke every issued candidate session token (invite regenerated, data erased).
     session_epoch = Column(Integer, nullable=False, default=0, server_default="0")
     erased_at = Column(DateTime(timezone=True))
+    # Spreadsheet-import details (as given by the recruiter's file, not inferred).
+    phone = Column(String(40))
+    college = Column(String(255))
+    experience_label = Column(String(100))  # as written in the sheet, e.g. "2 years", "Fresher"
+    experience_years = Column(Float)  # parsed from experience_label when unambiguous
+    source = Column(String(20), nullable=False, default="manual", server_default="manual")  # manual | resume | spreadsheet | share_link
+    import_id = Column(UUID(as_uuid=True), ForeignKey("candidate_imports.id", use_alter=True,
+                                                      name="fk_candidates_import"), index=True)
+    # Server-observed invitation events (no tracking pixels).
+    link_opened_at = Column(DateTime(timezone=True))
+    expired_at = Column(DateTime(timezone=True))
 
     interview = relationship("Interview", back_populates="candidates")
     conversation = relationship("Conversation", back_populates="candidate", uselist=False)
@@ -520,6 +550,7 @@ class EmailMessage(Base):
     """Outbox. status: queued -> sending -> accepted (mail server took it) | captured (dev, not sent) | failed.
     'accepted' is not 'delivered': SMTP acceptance does not prove the inbox received it."""
     __tablename__ = "email_messages"
+    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_email_messages_idempotency_key"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
     org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True)
@@ -538,6 +569,11 @@ class EmailMessage(Base):
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     sent_at = Column(DateTime(timezone=True))
+    # HTML alternative (same {link} placeholder rule as body_text).
+    body_html = Column(Text)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id", name="fk_email_messages_interview"), index=True)
+    # Prevents the same logical email being queued twice (e.g. campaign launch retried, summary sent twice).
+    idempotency_key = Column(String(120))
 
 
 class TurnMetric(Base):
@@ -556,3 +592,123 @@ class TurnMetric(Base):
     stt_chunks = Column(Integer)
     outcome = Column(String(30), nullable=False, default="ok")  # ok | stt_failed | empty_transcript
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class CandidateImport(Base):
+    """One uploaded candidate spreadsheet (CSV/XLSX/XLS) and its validation/import progress.
+
+    status: uploaded -> parsing -> mapping (headers read, mapping needed or proposed) -> validating -> ready
+    (preview available) -> importing -> imported | failed | cancelled. The original file is deleted once the
+    import finishes (or after IMPORT_FILE_RETENTION_HOURS), and per-row values after RETENTION_IMPORT_ROWS_DAYS.
+    """
+    __tablename__ = "candidate_imports"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("candidate_batches.id"))
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    filename = Column(String(255), nullable=False)
+    file_type = Column(String(10), nullable=False)  # csv | xlsx | xls
+    file_sha256 = Column(String(64), nullable=False)
+    file_bytes = Column(LargeBinary)
+    file_deleted_at = Column(DateTime(timezone=True))
+    status = Column(String(20), nullable=False, default="uploaded", index=True)
+    sheet_name = Column(String(255))
+    header_row = Column(Integer)
+    headers = Column(JSONB, nullable=False, default=list, server_default="[]")
+    # {field: column index} detected automatically, and the one the recruiter confirmed.
+    detected_mapping = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    mapping = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    total_rows = Column(Integer, nullable=False, default=0, server_default="0")
+    counts = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    warnings = Column(JSONB, nullable=False, default=list, server_default="[]")
+    error = Column(Text)
+    attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    confirmed_at = Column(DateTime(timezone=True))
+    completed_at = Column(DateTime(timezone=True))
+    rows_purged_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class CandidateImportRow(Base):
+    """One data row of an import. status: valid | warning (importable, with warnings) | invalid | duplicate |
+    imported | skipped. Values are recruiter-supplied data; purged after the import retention period."""
+    __tablename__ = "candidate_import_rows"
+    __table_args__ = (UniqueConstraint("import_id", "row_number", name="uq_import_row"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    import_id = Column(UUID(as_uuid=True), ForeignKey("candidate_imports.id", ondelete="CASCADE"), nullable=False,
+                       index=True)
+    row_number = Column(Integer, nullable=False)  # 1-based spreadsheet row
+    values = Column(JSONB, nullable=False, default=dict)  # normalised {field: value}
+    status = Column(String(20), nullable=False, index=True)
+    errors = Column(JSONB, nullable=False, default=list, server_default="[]")
+    warnings = Column(JSONB, nullable=False, default=list, server_default="[]")
+    duplicate_of = Column(String(120))  # "row 4" or "existing candidate"
+    resume_ref = Column(String(500))  # what the sheet says about the resume (file name / link)
+    resume_upload_id = Column(UUID(as_uuid=True), ForeignKey("resume_uploads.id"))
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"))
+
+
+class ImportAttachment(Base):
+    """A resume file uploaded alongside a spreadsheet (loose files or inside a ZIP), matched to rows by name."""
+    __tablename__ = "import_attachments"
+    __table_args__ = (UniqueConstraint("import_id", "filename_key", name="uq_import_attachment"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    import_id = Column(UUID(as_uuid=True), ForeignKey("candidate_imports.id", ondelete="CASCADE"), nullable=False,
+                       index=True)
+    filename = Column(String(255), nullable=False)
+    filename_key = Column(String(255), nullable=False)  # lower-cased base name, used for matching
+    file_type = Column(String(10), nullable=False)
+    file_sha256 = Column(String(64), nullable=False)
+    file_bytes = Column(LargeBinary)
+    matched_row = Column(Integer)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class CandidateDecision(Base):
+    """Recruiter decision history for a candidate. Append-only. The AI recommendation at the time is copied in,
+    and a decision that goes against it must carry a reason (overrides_ai)."""
+    __tablename__ = "candidate_decisions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
+    decided_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    decision = Column(String(20), nullable=False)  # shortlist | reject | hold | human_review
+    from_stage = Column(String(20))
+    to_stage = Column(String(20), nullable=False)
+    ai_recommendation = Column(String(30))
+    overrides_ai = Column(Boolean, nullable=False, default=False, server_default="false")
+    reason = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class CandidateNote(Base):
+    __tablename__ = "candidate_notes"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), nullable=False, index=True)
+    author_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    body = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class CampaignReport(Base):
+    """A campaign summary emailed to the recruiter. trigger: deadline | all_finished | manual.
+    Automatic reports are unique per campaign (partial unique index); manual ones may be resent."""
+    __tablename__ = "campaign_reports"
+    __table_args__ = (Index("uq_campaign_auto_report", "interview_id", unique=True,
+                            postgresql_where=text("trigger <> 'manual'")),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), nullable=False, index=True)
+    org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False)
+    trigger = Column(String(20), nullable=False)
+    requested_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
+    # Aggregate numbers only (no candidate contact details), as sent.
+    snapshot = Column(JSONB, nullable=False, default=dict)
+    email_ids = Column(JSONB, nullable=False, default=list, server_default="[]")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

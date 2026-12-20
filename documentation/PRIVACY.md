@@ -33,6 +33,11 @@ before using this with real candidates.
 | Transcripts | `RETENTION_TRANSCRIPT_DAYS` (365) | configurable |
 | Resumes | `RETENTION_RESUME_DAYS` (180) | configurable |
 | Proctoring events | `RETENTION_PROCTORING_DAYS` (90) | configurable |
+| Uploaded candidate spreadsheets and resume bundles | `IMPORT_FILE_RETENTION_HOURS` (48 h), deleted at once after a successful import | configurable |
+| Per-row import results (preview, error report) | `IMPORT_ROWS_RETENTION_DAYS` (30) | configurable |
+
+Closing a campaign offers "delete all recordings now". It deletes every live recording for the campaign's candidates
+immediately (reason `role_closed`, audited). Retention can be shortened this way but never extended.
 
 Deletion is permanent: objects are removed from storage, rows are marked deleted with reason and time, and an audit
 entry is written. Cleanup runs every hour in the jobs worker and can be run by hand: `python -m app.workers.retention`.
@@ -44,7 +49,10 @@ Abandoned uploads are closed after 30 minutes and expire on schedule; orphaned o
   bucket with server-side encryption. No public URLs: playback uses signed tokens that last 5 minutes, are bound to the
   recruiter's organisation, and are checked against the user's active status.
 * Every playback link and deletion is in the audit log (Settings → Audit log).
-* Erasure (`DELETE /api/candidates/{id}/personal-data`) also deletes all recording media.
+* Erasure (`DELETE /api/candidates/{id}/personal-data`) also deletes all recording media, import rows, notes and
+  decision reasons for that candidate.
+* Summary report emails contain names, stages and scores only (no email addresses, phone numbers or recordings) and
+  link to the dashboard. Exports are audited and served with `Cache-Control: no-store`.
 
 ## Providers
 

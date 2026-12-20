@@ -4,6 +4,9 @@ An AI-powered technical screening platform that conducts structured, adaptive vo
 
 ## Features
 
+- **Interview campaigns**: job details and JD become an editable assessment plan, questions and rubric; candidates come from any CSV/XLSX/XLS sheet (columns detected, mapping editable, every row validated and previewed, resumes matched from PDF/DOCX/ZIP); launching emails each candidate a personal link and tracks queued, handed-to-mail-server, failed, opened, started, completed, withdrawn and expired
+- **Campaign dashboard**: funnel, score distribution, competency averages, skill gaps, completion over time, side-by-side comparison (each with a table view), searchable candidate table with CSV/XLSX export, and summary report emails at completion or deadline
+- **Candidate report and decisions**: competency scores with quotes, demonstrated vs inferred vs missing evidence, resume claims checked against answers, human follow-up areas; shortlist, reject, hold or human review with a reason when overriding the AI, notes and a full activity history
 - **Hands-free conversational interviews**: the candidate just talks. Voice activity detection ends each turn on silence, the interviewer stops when interrupted, and typed answers remain available
 - **Candidate control**: saying "I want to stop" (or pressing Leave) ends the interview at once; repeats, clarifications, short breaks, corrections and questions about the process are handled without counting as answers
 - **Verbal consent before anything is recorded**: the AI explains what is captured, who sees it, retention and providers; spoken or button answer; versioned consent records
@@ -98,6 +101,7 @@ The full list with comments is in `backend/.env.example`.
 * [Privacy and data handling](documentation/PRIVACY.md): consent, withdrawal, retention, storage (not legal advice)
 * [Proctoring](documentation/PROCTORING.md): what a browser can and cannot detect, lockdown design, accommodations
 * [Testing](documentation/TESTING.md): backend suite, frontend checks, Playwright flow
+* [Interview campaigns](documentation/CAMPAIGNS.md): import, invitations, analytics, reports, decisions, operations
 * [Known limitations](documentation/KNOWN_LIMITATIONS.md): what is unverified or not built
 
 ## Architecture

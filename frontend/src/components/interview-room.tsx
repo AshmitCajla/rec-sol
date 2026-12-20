@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import type { CandidateEntry, ConsentDisclosure } from "@/lib/api";
 import { useVoiceInterview, type Phase } from "@/hooks/useVoiceInterview";
+import { AiInterviewer, type InterviewerState } from "@/components/ai-interviewer";
 import { useProctoring } from "@/hooks/useProctoring";
 import { useSessionRecorder } from "@/hooks/useSessionRecorder";
 
@@ -32,34 +33,15 @@ function Video({ stream, className, mirror = true }: { stream: MediaStream | nul
   return <video ref={ref} autoPlay playsInline muted className={cls("object-cover", mirror && "-scale-x-100", className)} />;
 }
 
-/** The AI interviewer: animated while speaking, pulsing while thinking, calm while listening. */
-function AiAvatar({ phase }: { phase: Phase }) {
-  const speaking = phase === "speaking" || phase === "consent";
-  const thinking = phase === "thinking" || phase === "transcribing";
-  const hearing = phase === "hearing";
-  return (
-    <div className="relative flex items-center justify-center">
-      <div className={cls("absolute h-40 w-40 rounded-full transition-all duration-500",
-        speaking ? "bg-sky-400/25 scale-110 animate-pulse" : hearing ? "bg-emerald-400/20 scale-105" : "bg-transparent")} />
-      <div className={cls("relative h-28 w-28 rounded-full flex items-center justify-center shadow-xl transition-colors duration-500",
-        speaking ? "bg-sky-500" : thinking ? "bg-violet-500" : hearing ? "bg-emerald-500" : "bg-slate-700")}>
-        {thinking ? (
-          <div className="flex gap-1.5">
-            {[0, 150, 300].map((d) => <span key={d} className="h-2.5 w-2.5 rounded-full bg-white animate-bounce" style={{ animationDelay: `${d}ms` }} />)}
-          </div>
-        ) : speaking ? (
-          <div className="flex items-end gap-1 h-8" aria-hidden>
-            {[14, 26, 32, 22, 16].map((h, i) => (
-              <span key={i} className="w-1.5 rounded-full bg-white origin-bottom animate-[rs-eq_0.9s_ease-in-out_infinite]"
-                style={{ height: h, animationDelay: `${i * 120}ms` }} />
-            ))}
-          </div>
-        ) : (
-          <span className="text-white font-semibold text-2xl tracking-wide">AI</span>
-        )}
-      </div>
-    </div>
-  );
+/** Maps the voice-session phase onto the animated interviewer's visible state. */
+function interviewerState(phase: Phase, audioPlaying: boolean, problem: boolean): InterviewerState {
+  if (problem && phase !== "speaking" && !audioPlaying) return "error";
+  if (audioPlaying || phase === "speaking" || phase === "consent") return "speaking";
+  if (phase === "thinking" || phase === "transcribing") return "thinking";
+  if (phase === "hearing") return "hearing";
+  if (phase === "listening") return "listening";
+  if (phase === "paused" || phase === "waiting" || phase === "setup") return "waiting";
+  return "idle";
 }
 
 function LevelMeter({ level, active }: { level: number; active: boolean }) {
@@ -130,6 +112,7 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
   const [draft, setDraft] = useState("");
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const budget = Math.max(60, entry.time_budget_minutes * 60);
   const transcriptEnd = useRef<HTMLDivElement>(null);
 
   const { connect, loadHistory, sendSignals } = voice;
@@ -239,7 +222,7 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
       <div className="min-h-screen bg-background px-4 py-10">
         <div className="max-w-2xl mx-auto space-y-6">
           <div className="flex items-center gap-4">
-            <div className="scale-50 -m-8"><AiAvatar phase={voice.audioPlaying ? "speaking" : voice.phase === "hearing" ? "hearing" : "listening"} /></div>
+            <AiInterviewer size={96} state={voice.audioPlaying ? "speaking" : voice.phase === "hearing" ? "hearing" : "listening"} micLevel={voice.level} audioStream={voice.interviewerAudio} />
             <div>
               <h1 className="text-xl font-semibold">Before we begin</h1>
               <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
@@ -317,7 +300,10 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
       <header className="flex items-center justify-between px-4 py-3 border-b border-white/10">
         <div className="min-w-0">
           <p className="text-sm font-medium truncate">{entry.title}</p>
-          <p className="text-xs text-white/50">{questions ? `Question ${questions}` : "Starting"} · {mins(elapsed)} of about {entry.time_budget_minutes}:00</p>
+          <p className="text-xs text-white/50">{questions ? `Question ${questions}` : "Starting"} · {mins(elapsed)} elapsed · {elapsed < budget ? `about ${mins(budget - elapsed)} left` : "wrapping up"}</p>
+          <div className="mt-1 h-1 w-48 rounded-full bg-white/10" role="progressbar" aria-label="Interview time used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((elapsed / budget) * 100))}>
+            <div className="h-1 rounded-full bg-sky-400 transition-all" style={{ width: `${Math.min(100, (elapsed / budget) * 100)}%` }} />
+          </div>
         </div>
         <div className="flex items-center gap-2">
           {recorder.recording && <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-xs font-semibold" aria-label="Recording"><Circle className="h-2 w-2 fill-current" />REC</span>}
@@ -332,7 +318,7 @@ export function InterviewRoom({ entry }: { entry: CandidateEntry }) {
       <div className="flex-1 min-h-0 grid lg:grid-cols-[1fr_380px]">
         <main className="relative flex flex-col items-center justify-center gap-6 p-6">
           <div className="relative w-full max-w-3xl aspect-video rounded-2xl bg-gradient-to-b from-slate-800 to-slate-900 flex flex-col items-center justify-center gap-6 overflow-hidden">
-            <AiAvatar phase={voice.phase} />
+            <AiInterviewer state={interviewerState(voice.phase, voice.audioPlaying, !!voice.voiceProblem || voice.connection === "closed")} micLevel={voice.level} audioStream={voice.interviewerAudio} />
             <p role="status" aria-live="polite" className="text-sm text-white/80 inline-flex items-center gap-2">
               {(voice.phase === "thinking" || voice.phase === "transcribing") && <Loader2 className="h-4 w-4 animate-spin" />}
               {voice.phase === "speaking" && <Volume2 className="h-4 w-4" />}

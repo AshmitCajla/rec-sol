@@ -9,14 +9,17 @@ from fastapi import HTTPException
 logger = logging.getLogger(__name__)
 
 STAGES = ["needs_review", "reviewed", "invited", "scheduled", "in_progress", "completed", "evaluated",
-          "advanced", "hold", "rejected", "withdrawn"]
-DECISION_STAGES = {"advanced", "hold", "rejected"}
+          "advanced", "hold", "rejected", "human_review", "withdrawn", "expired"]
+# advanced = shortlisted. human_review = a recruiter asked a colleague (a human) to assess before deciding.
+DECISION_STAGES = {"advanced", "hold", "rejected", "human_review"}
 
 TRANSITIONS: dict[str, set[str]] = {
     "needs_review": {"reviewed"},
     "reviewed": {"needs_review", "invited", "scheduled"},
-    "invited": {"invited", "scheduled", "in_progress", "withdrawn"},
-    "scheduled": {"invited", "scheduled", "in_progress", "withdrawn"},
+    "invited": {"invited", "scheduled", "in_progress", "withdrawn", "expired"},
+    "scheduled": {"invited", "scheduled", "in_progress", "withdrawn", "expired"},
+    # The personal link ran out before the candidate started. A recruiter may re-invite or decide.
+    "expired": {"invited", "scheduled"} | DECISION_STAGES,
     "in_progress": {"completed", "withdrawn"},
     # The candidate ended the attempt (left, declined or withdrew consent). Recruiters may still decide.
     "withdrawn": DECISION_STAGES | {"evaluated"},
@@ -25,10 +28,12 @@ TRANSITIONS: dict[str, set[str]] = {
     "advanced": DECISION_STAGES,
     "hold": DECISION_STAGES,
     "rejected": DECISION_STAGES,
+    "human_review": DECISION_STAGES,
 }
 
 # Recruiter decisions -> stage. "reinterview" parks the candidate on hold: a fresh attempt is not automated yet.
-DECISION_TO_STAGE = {"advance": "advanced", "hold": "hold", "reject": "rejected", "reinterview": "hold"}
+DECISION_TO_STAGE = {"advance": "advanced", "hold": "hold", "reject": "rejected", "reinterview": "hold",
+                     "shortlist": "advanced", "human_review": "human_review"}
 
 
 class InvalidTransition(HTTPException):

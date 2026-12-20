@@ -6,7 +6,7 @@ non-identifying skeleton (scores, decision, timestamps) so hiring records and au
 import logging
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.models import (
@@ -28,6 +28,8 @@ class PurgeCounts:
     evidence_rows: int = 0
     proctoring_events: int = 0
     upload_files: int = 0
+    import_files: int = 0
+    import_rows: int = 0
     recording_chunks: int = 0
     recording_segments: int = 0
     recording_objects: int = 0
@@ -72,6 +74,14 @@ async def erase_candidate(db: AsyncSession, candidate: Candidate) -> dict:
                      .values(file_bytes=None, filename="[erased]"))
     await db.execute(update(EmailMessage).where(EmailMessage.candidate_id == candidate.id)
                      .values(to_email="[erased]", subject="[erased]", body_text="[erased]", secret_link=None))
+    from app.models import CandidateImportRow, CandidateNote, CandidateDecision
+    await db.execute(update(CandidateImportRow).where(CandidateImportRow.candidate_id == candidate.id)
+                     .values(values={}, resume_ref=None))
+    await db.execute(update(CandidateNote).where(CandidateNote.candidate_id == candidate.id).values(body=ERASED_TEXT))
+    await db.execute(update(CandidateDecision).where(CandidateDecision.candidate_id == candidate.id,
+                                                     CandidateDecision.reason.is_not(None)).values(reason=ERASED_TEXT))
+    candidate.phone = candidate.college = candidate.experience_label = None
+    candidate.experience_years = None
     candidate.resume_profile = {}
     candidate.name = ERASED_NAME
     candidate.email = None
@@ -120,6 +130,36 @@ async def purge_expired(db: AsyncSession, now: datetime | None = None, dry_run: 
     counts.upload_files = len(stale)
     if stale and not dry_run:
         await db.execute(update(ResumeUpload).where(ResumeUpload.id.in_(stale)).values(file_bytes=None))
+
+    # Candidate spreadsheets and resume attachments: deleted at import completion; unconfirmed imports after
+    # IMPORT_FILE_RETENTION_HOURS. Row values (kept for the row-level report) after IMPORT_ROWS_RETENTION_DAYS.
+    from app.models import CandidateImport, CandidateImportRow, ImportAttachment
+    file_cutoff = now - timedelta(hours=s.import_file_retention_hours)
+    stale_imports = (await db.execute(select(CandidateImport.id).where(
+        CandidateImport.file_bytes.is_not(None), CandidateImport.updated_at < file_cutoff))).scalars().all()
+    stale_atts = (await db.execute(select(ImportAttachment.id).where(
+        ImportAttachment.file_bytes.is_not(None), ImportAttachment.created_at < file_cutoff))).scalars().all()
+    counts.import_files = len(stale_imports) + len(stale_atts)
+    if not dry_run and counts.import_files:
+        await db.execute(update(CandidateImport).where(CandidateImport.id.in_(stale_imports))
+                         .values(file_bytes=None, file_deleted_at=now))
+        await db.execute(update(ImportAttachment).where(ImportAttachment.id.in_(stale_atts)).values(file_bytes=None))
+        # Abandoned before confirmation: nothing can be imported any more.
+        await db.execute(update(CandidateImport).where(CandidateImport.id.in_(stale_imports),
+                                                       CandidateImport.status.in_(("mapping", "ready", "uploaded")))
+                         .values(status="expired", error="Not confirmed in time; the file was deleted"))
+    if s.import_rows_retention_days > 0:
+        rows_cutoff = now - timedelta(days=s.import_rows_retention_days)
+        old_imports = (await db.execute(select(CandidateImport.id).where(
+            CandidateImport.created_at < rows_cutoff, CandidateImport.rows_purged_at.is_(None)))).scalars().all()
+        if old_imports:
+            counts.import_rows = (await db.execute(select(func.count()).select_from(CandidateImportRow).where(
+                CandidateImportRow.import_id.in_(old_imports)))).scalar() or 0
+            if not dry_run:
+                await db.execute(update(CandidateImportRow).where(CandidateImportRow.import_id.in_(old_imports))
+                                 .values(values={}, resume_ref=None))
+                await db.execute(update(CandidateImport).where(CandidateImport.id.in_(old_imports))
+                                 .values(rows_purged_at=now, counts=CandidateImport.counts.op("-")("sample")))
 
     if s.retention_proctoring_days > 0:
         cutoff = now - timedelta(days=s.retention_proctoring_days)

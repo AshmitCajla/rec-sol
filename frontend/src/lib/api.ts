@@ -91,7 +91,7 @@ function tryRefresh(): Promise<string | null> {
   return refreshing;
 }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   return (await authedFetch(path, options)).json();
 }
 
@@ -101,7 +101,7 @@ async function requestPage<T>(path: string, options: RequestOptions = {}): Promi
   return { items, total: Number(res.headers.get("x-total-count") ?? items.length) };
 }
 
-async function authedFetch(path: string, options: RequestOptions = {}): Promise<Response> {
+export async function authedFetch(path: string, options: RequestOptions = {}): Promise<Response> {
   const usesRecruiterAuth = options.token === undefined;
   let token = usesRecruiterAuth ? accessToken : (options.token ?? null);
   if (usesRecruiterAuth && !token) token = await tryRefresh();
@@ -148,17 +148,27 @@ export interface Question {
 
 export type BlueprintStatus = "draft" | "approved" | "active" | "completed";
 export type Stage = "needs_review" | "reviewed" | "invited" | "scheduled" | "in_progress" | "completed" | "evaluated"
+  | "human_review" | "expired"
   | "advanced" | "hold" | "rejected" | "withdrawn";
 export const STAGES: { value: Stage; label: string }[] = [
   { value: "needs_review", label: "Needs review" }, { value: "reviewed", label: "Reviewed" },
   { value: "invited", label: "Invited" }, { value: "scheduled", label: "Scheduled" },
   { value: "in_progress", label: "In progress" }, { value: "completed", label: "Completed" },
-  { value: "evaluated", label: "Evaluated" }, { value: "advanced", label: "Advanced" },
+  { value: "evaluated", label: "Evaluated" }, { value: "advanced", label: "Shortlisted" },
   { value: "hold", label: "On hold" }, { value: "rejected", label: "Rejected" },
-  { value: "withdrawn", label: "Withdrawn" },
+  { value: "human_review", label: "Human review requested" },
+  { value: "withdrawn", label: "Withdrawn" }, { value: "expired", label: "Invitation expired" },
 ];
 
 export interface JobFields {
+  department?: string | null;
+  location?: string | null;
+  max_years_experience?: number | null;
+  interview_language?: string;
+  deadline_at?: string | null;
+  invite_ttl_days?: number | null;
+  support_email?: string | null;
+  report_recipients?: string[];
   description?: string | null;
   seniority?: string | null;
   required_skills?: string[];
@@ -220,6 +230,10 @@ export interface Interview extends JobFields {
   max_uses: number;
   uses_count: number;
   share_link?: string | null;
+  job_analysis?: Record<string, unknown>;
+  campaign_status?: "draft" | "launched" | "closed";
+  launched_at?: string | null;
+  closed_at?: string | null;
 }
 
 export interface Candidate {
@@ -241,6 +255,13 @@ export interface Candidate {
   scheduled_for?: string | null;
   blueprint_version_id?: string | null;
   resume_profile?: ResumeProfile;
+  phone?: string | null;
+  college?: string | null;
+  experience_label?: string | null;
+  experience_years?: number | null;
+  source?: string;
+  link_opened_at?: string | null;
+  expired_at?: string | null;
 }
 
 export interface Evidence {

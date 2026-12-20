@@ -179,6 +179,24 @@ def build_profile(parsed, text: str, ai_parsed: bool) -> dict:
     }
 
 
+def extraction_quality(text: str, ocr_used: bool, ai_parsed: bool) -> dict:
+    """How far the extracted text can be trusted. Short text usually means a scanned or image-only resume."""
+    chars = len(text or "")
+    words = len((text or "").split())
+    if chars < 300:
+        level, note = "low", "very little text was found; the file may be scanned or mostly images"
+    elif ocr_used:
+        level, note = "medium", "text was read with OCR from images; spelling may be wrong"
+    elif chars < 1200:
+        level, note = "medium", "short resume; some sections may be missing"
+    else:
+        level, note = "high", "text layer read directly from the file"
+    if not ai_parsed and level == "high":
+        level = "medium"
+        note += "; structured fields were read without AI and need a check"
+    return {"confidence": level, "characters": chars, "words": words, "ocr_used": ocr_used, "note": note}
+
+
 # ---------- job handler ----------
 
 def file_digest(data: bytes) -> str:
@@ -230,6 +248,21 @@ async def process_resume_upload(upload_id: str) -> None:
                 ResumeUpload.interview_id == interview_id, ResumeUpload.file_sha256 == upload.file_sha256,
                 ResumeUpload.candidate_id.is_not(None), ResumeUpload.id != upload.id).limit(1))).scalar_one_or_none()
         upload.ocr_used, upload.ai_parsed, upload.file_bytes = ocr_used, ai_parsed, None
+        profile["extraction"] = extraction_quality(text, ocr_used, ai_parsed)
+        if upload.candidate_id is not None:
+            # Resume attached to a candidate created from a spreadsheet row. The sheet's name, email and phone
+            # stay authoritative; the resume adds text and a profile, and disagreements are flagged, not applied.
+            candidate = (await db.execute(select(Candidate).where(Candidate.id == upload.candidate_id))).scalar_one()
+            if candidate.erased_at is None:
+                if parsed.email and candidate.email and parsed.email.lower() != candidate.email.lower():
+                    profile["flags"].append("the email in the resume differs from the spreadsheet; the spreadsheet "
+                                            "email is used")
+                profile["import"] = (candidate.resume_profile or {}).get("import", {})
+                candidate.resume_text, candidate.resume_skills = text, parsed.skills
+                candidate.resume_experience, candidate.resume_profile = parsed.experience, profile
+            upload.status, upload.error = "parsed", None
+            await db.commit()
+            return
         if duplicate is not None:
             upload.status, upload.candidate_id = "duplicate", duplicate
             upload.error = "A candidate with this email or file already exists for this job"

@@ -135,6 +135,7 @@ export default function DashboardPage() {
             </Link>
             <div className="hidden md:flex items-center gap-1 text-sm">
               <Link href="/dashboard" className="px-3 py-1.5 rounded-md bg-muted text-foreground">Overview</Link>
+              <Link href="/dashboard/campaigns" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Campaigns</Link>
               <Link href="/dashboard/people" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Candidates</Link>
               <Link href="/dashboard/candidates" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Manage by job</Link>
               <Link href="/dashboard/settings" className="px-3 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60">Settings</Link>
@@ -171,8 +172,11 @@ export default function DashboardPage() {
             <Link href="/dashboard/candidates" className="inline-flex items-center rounded-md border border-input hover:bg-muted h-9 px-4 text-sm font-medium transition-colors">
               Manage candidates
             </Link>
-            <Link href="/dashboard/create" className="inline-flex items-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4 text-sm font-medium transition-colors">
+            <Link href="/dashboard/create" className="inline-flex items-center rounded-md border border-input hover:bg-muted h-9 px-4 text-sm font-medium transition-colors">
               + New interview
+            </Link>
+            <Link href="/dashboard/campaigns/new" className="inline-flex items-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4 text-sm font-medium transition-colors">
+              + New campaign
             </Link>
           </div>
         </div>

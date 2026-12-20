@@ -12,7 +12,8 @@ from app.redis_client import get_redis
 
 logger = logging.getLogger(__name__)
 
-QUEUES = {"resume": "rec:jobs:resume", "email": "rec:jobs:email"}
+QUEUES = {"resume": "rec:jobs:resume", "email": "rec:jobs:email", "import": "rec:jobs:import",
+          "campaign": "rec:jobs:campaign"}
 MAX_QUEUE_LENGTH = 20_000
 _background: set[asyncio.Task] = set()
 _local_handlers: dict[str, Callable[[str], Awaitable[None]]] = {}

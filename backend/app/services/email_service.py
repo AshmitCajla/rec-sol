@@ -8,6 +8,7 @@ The live invite link is kept only until hand-off (`secret_link`), then cleared; 
 placeholder, so the outbox never holds working credentials afterwards.
 """
 import asyncio
+from html import escape
 import logging
 import smtplib
 from datetime import datetime, timezone
@@ -70,20 +71,28 @@ async def recent_email_exists(db, candidate_id, kinds: tuple[str, ...]) -> bool:
 
 
 def queue_email(db, *, org_id, to_email: str, subject: str, body: str, kind: str, link: str | None,
-                candidate_id=None, created_by=None) -> EmailMessage:
+                candidate_id=None, created_by=None, html: str | None = None, interview_id=None,
+                idempotency_key: str | None = None) -> EmailMessage:
     msg = EmailMessage(org_id=org_id, candidate_id=candidate_id, kind=kind, to_email=to_email, subject=subject,
-                       body_text=body, secret_link=link, status="queued", created_by=created_by)
+                       body_text=body, secret_link=link, status="queued", created_by=created_by, body_html=html,
+                       interview_id=interview_id, idempotency_key=idempotency_key)
     db.add(msg)
     return msg
 
 
 # ---------- backends ----------
 
-def _mime(msg: EmailMessage, body: str, message_id: str) -> MimeMessage:
+def _mime(msg: EmailMessage, body: str, message_id: str, html: str | None = None) -> MimeMessage:
     m = MimeMessage()
     m["From"], m["To"], m["Subject"], m["Message-ID"] = get_settings().email_from, msg.to_email, msg.subject, message_id
     m.set_content(body)
+    if html:
+        m.add_alternative(html, subtype="html")
     return m
+
+
+class EmailRateLimited(Exception):
+    """Global send rate reached; the job is retried later (the row stays queued)."""
 
 
 def _send_smtp(mime: MimeMessage) -> None:
@@ -107,6 +116,9 @@ def _write_file(mime: MimeMessage, email_id) -> None:
 async def deliver(email_id: str) -> None:
     """Idempotent hand-off of one outbox row. Raises on transient failure so the worker retries."""
     s = get_settings()
+    from app.ratelimit import hit
+    if s.email_max_per_minute > 0 and not await hit("email_send", s.email_max_per_minute, 60):
+        raise EmailRateLimited(email_id)  # provider safeguard: retried by the worker / recovery sweep
     async with async_session() as db:
         claimed = (await db.execute(
             update(EmailMessage).where(EmailMessage.id == email_id, EmailMessage.status == "queued")
@@ -118,8 +130,10 @@ async def deliver(email_id: str) -> None:
         msg = (await db.execute(select(EmailMessage).where(EmailMessage.id == email_id))).scalar_one()
 
     message_id = make_msgid(domain="recsol.local")
-    body = msg.body_text.replace("{link}", msg.secret_link or "(link unavailable: ask the recruiter for a new one)")
-    mime = _mime(msg, body, message_id)
+    link = msg.secret_link or "(link unavailable: ask the recruiter for a new one)"
+    body = msg.body_text.replace("{link}", link)
+    html = msg.body_html.replace("{link}", escape(link, quote=True)) if msg.body_html else None
+    mime = _mime(msg, body, message_id, html)
     backend = s.email_backend
     try:
         if backend == "smtp":

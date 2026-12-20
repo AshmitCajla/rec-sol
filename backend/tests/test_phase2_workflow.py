@@ -284,7 +284,7 @@ async def test_invitation_email_flow(client, tmp_path, monkeypatch):
     assert emails[0]["status"] == "captured" and emails[0]["backend"] == "file"
     import email as email_lib
     mime = email_lib.message_from_bytes(next(tmp_path.glob("*.eml")).read_bytes(), policy=email_lib.policy.default)
-    eml = f"{mime['To']}\n{mime.get_content()}"
+    eml = f"{mime['To']}\n{mime.get_body(('plain',)).get_content()}"
     link = r.json()["invite_link"]
     assert link in eml and "asha.rao@example.test" in eml
     assert (await _sql("SELECT secret_link FROM email_messages")).scalar() is None
