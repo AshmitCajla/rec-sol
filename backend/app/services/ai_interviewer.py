@@ -682,6 +682,8 @@ class InterviewEngine:
             await notify_withdrawal(candidate_id, reason)
         except Exception:  # noqa: BLE001
             logger.exception("Withdrawal notice for %s could not be queued", candidate_id)
+        from app.routers.reports import maybe_send_summary_for_candidate
+        await maybe_send_summary_for_candidate(candidate_id)
         if answers and reason == "candidate_requested_exit":
             try:
                 from app.services.eval_queue import enqueue_evaluation

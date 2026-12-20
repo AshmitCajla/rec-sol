@@ -524,7 +524,9 @@ class EmailMessage(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=gen_uuid)
     org_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True)
     candidate_id = Column(UUID(as_uuid=True), ForeignKey("candidates.id"), index=True)
-    kind = Column(String(30), nullable=False)  # invitation | reminder | completion_notice
+    # Set for job-level mail (campaign summaries), which has no single candidate.
+    interview_id = Column(UUID(as_uuid=True), ForeignKey("interviews.id"), index=True)
+    kind = Column(String(30), nullable=False)  # invitation | reminder | completion_notice | campaign_summary
     to_email = Column(String(255), nullable=False)
     subject = Column(String(255), nullable=False)
     body_text = Column(Text, nullable=False)  # contains {link} placeholder; never the live token

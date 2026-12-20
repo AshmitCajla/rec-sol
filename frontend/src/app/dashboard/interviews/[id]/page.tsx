@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, use, useCallback, useEffect, useState } from "react";
+import { CampaignAnalytics } from "@/components/campaign-analytics";
 import Link from "next/link";
 import { api, type Interview, type Question, type JobFields } from "@/lib/api";
 
@@ -289,6 +290,8 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
 
         {message && <div role={message.error ? "alert" : "status"} className={`rounded-md border px-4 py-2 text-sm ${message.error ? "border-destructive/30 bg-destructive/10 text-destructive" : "bg-muted"}`}>{message.text}</div>}
 
+        {interview.candidate_count > 0 && <CampaignAnalytics interviewId={id} />}
+
         <section className="rounded-lg border bg-card">
           <div className="flex items-center justify-between gap-2 border-b px-2">
             <div role="tablist" className="flex">
@@ -371,7 +374,7 @@ function InterviewDetailPageContent({ params }: { params: Promise<{ id: string }
           {open ? (
             <>
               <div className="flex flex-wrap gap-2">
-                <Link href={`/dashboard/candidates?interview=${id}`} className="h-9 px-4 inline-flex items-center rounded-md bg-primary text-primary-foreground text-sm">Upload resumes / manage candidates</Link>
+                <Link href={`/dashboard/candidates?interview=${id}`} className="h-9 px-4 inline-flex items-center rounded-md bg-primary text-primary-foreground text-sm">Import / manage candidates</Link>
                 <Link href={`/dashboard/review?interview=${id}`} className="h-9 px-4 inline-flex items-center rounded-md border text-sm hover:bg-muted">
                   Review & compare ({interview.completed_count}/{interview.candidate_count} completed)
                 </Link>

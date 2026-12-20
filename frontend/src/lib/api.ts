@@ -333,6 +333,22 @@ export interface PublicInterview {
   proctoring_mode: "strict" | "standard" | "off";
 }
 
+export interface CampaignReport {
+  interview: { id: string; title: string; role: string };
+  generated_at: string;
+  totals: { candidates: number; invited: number; started: number; completed: number; in_progress: number; pending: number;
+    expired: number; withdrawn: number; evaluations_pending: number; shortlisted: number; on_hold: number; rejected: number;
+    needs_review: number };
+  rates: { invite_to_start: number | null; completion: number | null };
+  invitation_emails: { queued: number; accepted_by_mail_server: number; captured_not_sent: number; failed: number };
+  average_duration_minutes: number | null;
+  score_distribution: Array<{ range: string; count: number }>;
+  recommendations: Record<string, number>;
+  competencies: Array<{ competency: string; average: number | null; assessed: number; not_assessed: number }>;
+  completions_by_day: Array<{ date: string; count: number }>;
+  leaders: Array<{ candidate_id: string; name: string; score: number; recommendation: string | null; coverage: number | null }>;
+}
+
 export type ImportField = "name" | "first_name" | "last_name" | "email" | "phone" | "experience" | "college" | "resume"
   | "location" | "current_company" | "linkedin";
 export type ImportMapping = Partial<Record<ImportField, number | null>>;
@@ -574,6 +590,11 @@ export const api = {
   addCandidateManually: (interviewId: string, data: { name: string; email?: string }) =>
     request<{ candidate_id: string; name: string; email: string; invite_link: string }>(
       `/api/interviews/${interviewId}/candidates/add`, { method: "POST", body: data }),
+  campaignReport: (interviewId: string) => request<CampaignReport>(`/api/interviews/${interviewId}/report`),
+  sendSummaryEmail: (interviewId: string) =>
+    request<{ email_id: string; status: string; to: string }>(`/api/interviews/${interviewId}/report/email`, { method: "POST" }),
+  summaryEmails: (interviewId: string) => request<Array<{ id: string; to: string; status: string; error: string | null;
+    created_at: string | null; sent_at: string | null }>>(`/api/interviews/${interviewId}/report/emails`),
   previewImport: (interviewId: string, file: File, mapping?: ImportMapping) => {
     const form = new FormData();
     form.append("file", file);

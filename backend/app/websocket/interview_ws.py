@@ -204,6 +204,8 @@ async def _on_completed(cid: uuid.UUID) -> None:
     except Exception:
         # A notification problem must never affect the candidate's interview; it is logged for operators.
         logger.exception("Completion notice for %s could not be queued", cid)
+    from app.routers.reports import maybe_send_summary_for_candidate
+    await maybe_send_summary_for_candidate(cid)
 
 
 async def _handle_text_turn(sess: Session, text: str, turn_id: uuid.UUID, *, received: float, stt=None,

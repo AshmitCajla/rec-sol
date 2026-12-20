@@ -70,8 +70,8 @@ async def recent_email_exists(db, candidate_id, kinds: tuple[str, ...]) -> bool:
 
 
 def queue_email(db, *, org_id, to_email: str, subject: str, body: str, kind: str, link: str | None,
-                candidate_id=None, created_by=None) -> EmailMessage:
-    msg = EmailMessage(org_id=org_id, candidate_id=candidate_id, kind=kind, to_email=to_email, subject=subject,
+                candidate_id=None, created_by=None, interview_id=None) -> EmailMessage:
+    msg = EmailMessage(org_id=org_id, candidate_id=candidate_id, interview_id=interview_id, kind=kind, to_email=to_email, subject=subject,
                        body_text=body, secret_link=link, status="queued", created_by=created_by)
     db.add(msg)
     return msg
@@ -171,7 +171,7 @@ async def notify_withdrawal(candidate_id, reason: str) -> None:
         if already:
             return
         subject, body = withdrawal_email(recruiter.name, candidate.name, interview.title, reason)
-        link = f"{get_settings().app_base_url}/dashboard/candidates/{candidate.id}"
+        link = f"{get_settings().app_base_url}/dashboard/review?interview={interview.id}&candidate={candidate.id}"
         msg = queue_email(db, org_id=interview.org_id, candidate_id=candidate.id, kind="withdrawal_notice",
                           to_email=recruiter.email, subject=subject, body=body, link=link)
         await db.flush()
@@ -196,7 +196,7 @@ async def notify_completion(candidate_id) -> None:
         if already:
             return
         subject, body = completion_email(recruiter.name, candidate.name, interview.title)
-        link = f"{get_settings().app_base_url}/dashboard/candidates/{candidate.id}"
+        link = f"{get_settings().app_base_url}/dashboard/review?interview={interview.id}&candidate={candidate.id}"
         msg = queue_email(db, org_id=interview.org_id, candidate_id=candidate.id, kind="completion_notice",
                           to_email=recruiter.email, subject=subject, body=body, link=link)
         await db.flush()
