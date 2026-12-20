@@ -12,3 +12,5 @@ backend/var/
 backend/benchmark/data/*.jsonl
 backend/benchmark/drafts/
 backend/benchmark/results/
+
+.claude/
