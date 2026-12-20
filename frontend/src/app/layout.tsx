@@ -18,7 +18,7 @@ export const metadata: Metadata = {
     "Conduct structured, adaptive voice interviews and generate evidence-backed candidate assessments.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html
       lang="en"

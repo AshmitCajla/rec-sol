@@ -302,7 +302,7 @@ async def test_bulk_invite_skips_unreviewed_and_emailless(client):
     hr = await register(client)
     iv = await create_interview(client, hr)
     await _upload(client, hr, iv["id"], [("files", ("a.pdf", _pdf(RESUME_A), "application/pdf")),
-                                         ("files", ("b.pdf", _pdf(["No Email Person", "Skills: Go"]), "application/pdf"))])
+                                         ("files", ("b.pdf", _pdf(["No Email Person", "Skills: Go, Redis, PostgreSQL, distributed systems"]), "application/pdf"))])
     cands = {c["name"]: c["id"] for c in (await client.get(f"/api/interviews/{iv['id']}/candidates", headers=hr)).json()}
     await client.patch(f"/api/candidates/{cands['No Email Person']}", json={"verified": True}, headers=hr)
     r = await client.post(f"/api/interviews/{iv['id']}/invitations",
