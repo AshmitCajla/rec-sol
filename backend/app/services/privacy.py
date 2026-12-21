@@ -1,4 +1,4 @@
-"""Candidate data erasure and retention purging. See docs/DATA_PRIVACY.md.
+"""Candidate data erasure and retention purging.
 
 Erasure removes personal data and free text written by or about the candidate, and keeps the
 non-identifying skeleton (scores, decision, timestamps) so hiring records and audit history stay consistent.

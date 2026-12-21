@@ -89,17 +89,9 @@ npm run dev
 | `RECORDING_RETENTION_DAYS` | Recording retention, default 7, maximum 10 |
 | `RECORDING_ON_WITHDRAWAL` | `delete` (default) or `retain` the recording when a candidate stops early |
 | `REFRESH_COOKIE_SAMESITE` / `REFRESH_COOKIE_SECURE` | Use `none` / `true` when frontend and API are on different sites |
-| `GNANI_STT_MODE` / `GNANI_TTS_MODE` | `rest` (default) or realtime `stream` / `sse` (not yet verified live) |
+| `GNANI_STT_MODE` / `GNANI_TTS_MODE` | STT: `rest` (default) or `stream` (not yet verified live). TTS: `sse` streaming (default) or `rest` |
 
 The full list with comments is in `backend/.env.example`.
-
-## Documentation
-
-* [Architecture](documentation/ARCHITECTURE.md): lifecycle, turns, recording, evaluation, auth
-* [Privacy and data handling](documentation/PRIVACY.md): consent, withdrawal, retention, storage (not legal advice)
-* [Proctoring](documentation/PROCTORING.md): what a browser can and cannot detect, lockdown design, accommodations
-* [Testing](documentation/TESTING.md): backend suite, frontend checks, Playwright flow
-* [Known limitations](documentation/KNOWN_LIMITATIONS.md): what is unverified or not built
 
 ## AI agents
 

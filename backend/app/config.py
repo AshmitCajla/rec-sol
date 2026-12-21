@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/recsol"
     # Per-process budget. Total = instances * workers * (pool + overflow) must stay below
-    # Postgres max_connections (or PgBouncer's pool), see docs/DEPLOYMENT.md.
+    # Postgres max_connections (or PgBouncer's pool).
     db_pool_size: int = 5
     db_max_overflow: int = 5
     db_disable_prepared_statements: bool = False  # required behind PgBouncer transaction pooling
@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     login_failures_per_account: int = 10  # per 15 minutes, across all IPs
     metrics_token: str = ""  # bearer token for /api/metrics; required outside development/test
 
-    # Data retention in days; 0 disables purging for that category. See docs/DATA_PRIVACY.md.
+    # Data retention in days; 0 disables purging for that category.
     retention_resume_days: int = 180
     retention_transcript_days: int = 365
     retention_proctoring_days: int = 90

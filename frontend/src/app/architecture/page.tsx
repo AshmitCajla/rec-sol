@@ -408,10 +408,6 @@ export default function ArchitecturePage() {
 
         <footer className="border-t pt-6 text-sm text-muted-foreground flex flex-wrap gap-x-6 gap-y-2">
           <a className="hover:text-foreground" href={REPO}>Source on GitHub</a>
-          <a className="hover:text-foreground" href={`${REPO}/blob/main/documentation/ARCHITECTURE.md`}>ARCHITECTURE.md</a>
-          <a className="hover:text-foreground" href={`${REPO}/blob/main/documentation/SECURITY.md`}>SECURITY.md</a>
-          <a className="hover:text-foreground" href={`${REPO}/blob/main/documentation/TESTING.md`}>TESTING.md</a>
-          <a className="hover:text-foreground" href={`${REPO}/blob/main/documentation/KNOWN_LIMITATIONS.md`}>KNOWN_LIMITATIONS.md</a>
         </footer>
       </main>
     </div>

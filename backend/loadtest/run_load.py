@@ -8,7 +8,7 @@ Measures two different things, reported separately:
   active turns        - candidate answers submitted at the same instant, each needing 2 LLM calls
 
 Runs against LLM_PROVIDER=mock with configurable latency; real provider quotas are the binding
-limit in production and are covered in docs/LOAD_TEST.md, not simulated here.
+limit in production and are not simulated here.
 """
 import argparse
 import asyncio

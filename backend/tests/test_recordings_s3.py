@@ -1,7 +1,7 @@
 """Recording lifecycle against a real S3-compatible server (MinIO, SeaweedFS, R2...).
 
 Skipped unless TEST_S3_ENDPOINT, TEST_S3_BUCKET, TEST_S3_ACCESS_KEY and TEST_S3_SECRET_KEY are set, e.g.:
-  docker run -d -p 127.0.0.1:9100:8333 chrislusf/seaweedfs server -s3   (see documentation/TESTING.md)
+  docker run -d -p 127.0.0.1:9100:8333 chrislusf/seaweedfs server -s3
 Checks what is actually in the bucket, not database rows: encrypted at rest, deleted on erasure and on expiry.
 """
 import base64

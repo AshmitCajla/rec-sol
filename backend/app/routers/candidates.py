@@ -475,7 +475,7 @@ async def retry_upload(upload_id: uuid.UUID, request: Request,
 @router.get("/candidates/{candidate_id}/resume")
 async def resume_preview(candidate_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Extracted text and structured profile with per-field confidence and source snippets.
-    The original file is not kept after parsing (see docs/DATA_PRIVACY.md)."""
+    The original file is not kept after parsing."""
     c = await get_org_candidate(candidate_id, user, db)
     upload = (await db.execute(select(ResumeUpload).where(ResumeUpload.candidate_id == c.id, ResumeUpload.status == "parsed")
                                .limit(1))).scalar_one_or_none()

@@ -45,7 +45,7 @@ services:
         value: "true"
       # Recordings. The free plan's disk is ephemeral: use S3-compatible storage for anything real.
       - key: MEDIA_STORAGE_BACKEND
-        value: local   # switch to s3 (Cloudflare R2 / AWS S3) for real hiring: documentation/DEPLOYMENT_STORAGE.md
+        value: local   # switch to s3 (Cloudflare R2 / AWS S3) for real hiring
       - key: MEDIA_EPHEMERAL_OK
         value: "true"  # demo only: recordings live on the free disk, erased on every deploy; shown as "demo storage"
       - key: MEDIA_ENCRYPTION_KEY

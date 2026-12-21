@@ -15,4 +15,5 @@ backend/benchmark/results/
 
 .claude/
 docs/
+documentation/
 dump.rdb

@@ -11,7 +11,7 @@ Browsers record WebM/MP4, which Gnani does not accept, so the browser converts e
 order and joined. A failure raises STTUnavailable: a failed or empty transcription is never stored
 as a candidate answer, and the candidate is offered text input instead.
 
-REST mode was verified live on 2026-12-20 (see documentation/KNOWN_LIMITATIONS.md). Streaming mode
+REST mode was verified live on 2026-12-20. Streaming mode
 (GNANI_STT_MODE=stream) follows the realtime protocol implemented by Gnani's official clients
 (gnani-vachana / livekit-plugins-gnani on PyPI, read 2026-12-20): wss://{host}/stt/v3/stream, headers
 x-api-key-id, x-sample-rate, language_code, model, format; the server answers {"type": "connected"}; the client

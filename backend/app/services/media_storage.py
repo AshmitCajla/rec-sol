@@ -4,7 +4,7 @@ Backends:
   local  files under MEDIA_LOCAL_DIR (development, single host). Not served by any web server.
   s3     any S3-compatible bucket (AWS S3, Cloudflare R2, MinIO). Objects are written with server-side encryption;
          the bucket must block public access. Configure a lifecycle rule that expires objects under S3_PREFIX after
-         10 days as a backstop for the application's own deletion (see documentation/PRIVACY.md).
+         10 days as a backstop for the application's own deletion.
 
 Every chunk is additionally encrypted by the application with AES-256-GCM when MEDIA_ENCRYPTION_KEY is set
 (required outside development/test for the local backend), so a copied disk or bucket does not expose media.

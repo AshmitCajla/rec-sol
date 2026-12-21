@@ -3,8 +3,8 @@
     python -m benchmark.export --interview <id> --consent-basis "<how candidates agreed to this use>" \\
         --out benchmark/drafts/<name>.jsonl
 
-The output has transcript and blueprint only: reviews and reference are empty, to be filled by humans (see
-docs/EVALUATION_BENCHMARK.md). AI scores are deliberately not exported, so reviewers are not anchored by them.
+The output has transcript and blueprint only: reviews and reference are empty, to be filled by humans.
+AI scores are deliberately not exported, so reviewers are not anchored by them.
 Names, emails, phone numbers and URLs are replaced with placeholders; reviewers should still check for other
 identifying details before the file leaves the organisation.
 """
