@@ -44,6 +44,8 @@ async def test_websocket_rejects_missing_and_foreign_tokens(client, live_server)
                 await ws.send(json.dumps(auth))
             else:
                 await ws.send(json.dumps({"type": "start_interview"}))
+            # The reason also travels as a message, for proxies that drop the close frame. Nothing else is sent.
+            assert json.loads(await ws.recv()) == {"type": "closing", "code": 4401, "reason": "Unauthorized"}
             with pytest.raises(websockets.ConnectionClosed) as exc:
                 await ws.recv()
             assert exc.value.rcvd.code == 4401

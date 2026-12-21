@@ -385,15 +385,15 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
     ws.onopen = () => ws.send(JSON.stringify({ type: "auth", token }));
-    ws.onmessage = (e) => typeof e.data === "string" && handleRef.current(JSON.parse(e.data));
-    ws.onclose = (e) => {
+    const onClosed = (code: number) => {
       if (wsRef.current !== ws) return;
       wsRef.current = null;
       utteranceRef.current = null; // an utterance cut by the disconnect is dropped, never half-sent
       vadRef.current?.cancel();
-      if (finishedRef.current || e.code === 4401 || e.code === 4409) {
-        setConnection(e.code === 4409 ? "replaced" : "closed");
-        if (e.code === 4401 && !finishedRef.current) {
+      const invalid = code === 4401 || code === 4404;
+      if (finishedRef.current || invalid || code === 4409) {
+        setConnection(code === 4409 ? "replaced" : "closed");
+        if (invalid && !finishedRef.current) {
           setNotice("This interview session is no longer valid. Please open the most recent invitation link from your recruiter.");
         }
         return;
@@ -407,6 +407,18 @@ export function useVoiceInterview(candidateId: string, token: string | null) {
         setNotice("Connection lost. Refresh the page to continue. Your progress is saved.");
       }
     };
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return;
+      const data = JSON.parse(e.data);
+      // The server announces why it is closing: a proxy may drop the close frame, leaving only a late code 1006.
+      if (data.type === "closing") {
+        onClosed(Number(data.code));
+        ws.close();
+        return;
+      }
+      handleRef.current(data);
+    };
+    ws.onclose = (e) => onClosed(e.code);
   }, [candidateId, token]);
 
   useEffect(() => { connectRef.current = connect; }, [connect]);

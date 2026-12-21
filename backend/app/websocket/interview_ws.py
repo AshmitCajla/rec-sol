@@ -17,7 +17,7 @@ Protocol (client -> server, JSON text frames unless noted):
 Server -> client: connected, interviewer_message {speech_id, text, kind, audio_mode}, interviewer_audio
 {speech_id, audio}, interviewer_audio_chunk {speech_id, pcm, sample_rate, index}, interviewer_audio_end,
 transcription, stt_segment, processing, busy, error, paused, resumed, consent_recorded, interview_terminated,
-interview_complete, session_replaced, pong.
+interview_complete, session_replaced, closing {code, reason} (sent just before the server closes), pong.
 
 Turns run in a background task so the socket keeps listening: a withdrawal (button or spoken) cancels any
 question being prepared or spoken and ends the attempt. One turn is processed at a time per candidate.
@@ -349,6 +349,17 @@ async def _late_utterance(sess: Session, u: Utterance) -> None:
                          "message": "I'm still preparing my reply to your previous answer. Please hold on a moment."})
 
 
+async def _close(ws: WebSocket, code: int, reason: str, sess: Session | None = None) -> None:
+    """Close with a reason the browser will actually see: some proxies (seen on Render) drop the close frame, so the
+    same code goes out first as an ordinary message."""
+    msg = {"type": "closing", "code": code, "reason": reason}
+    try:
+        await (sess.send(msg) if sess is not None else ws.send_json(msg))
+        await ws.close(code=code, reason=reason)
+    except (RuntimeError, WebSocketDisconnect):
+        pass  # the client has already gone
+
+
 @router.websocket("/ws/interview/{candidate_id}")
 async def interview_websocket(websocket: WebSocket, candidate_id: str):
     await websocket.accept()
@@ -361,7 +372,7 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
         if claims["sub"] != cid:
             raise HTTPException(403)
     except (ValueError, asyncio.TimeoutError, HTTPException, WebSocketDisconnect, json.JSONDecodeError, KeyError):
-        await websocket.close(code=4401, reason="Unauthorized")
+        await _close(websocket, 4401, "Unauthorized")
         return
 
     try:
@@ -374,16 +385,16 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
             )).first()
     except (PoolTimeout, OperationalError, InterfaceError):
         # Database saturated: ask the client to reconnect with backoff instead of failing the interview.
-        await websocket.close(code=1013, reason="Busy, retry shortly")
+        await _close(websocket, 1013, "Busy, retry shortly")
         return
     if row is None:
-        await websocket.close(code=4404, reason="Candidate not found")
+        await _close(websocket, 4404, "Candidate not found")
         return
     candidate, conv, interview = row
     try:
         check_candidate_session(candidate, claims)
     except HTTPException:
-        await websocket.close(code=4401, reason="Session revoked")
+        await _close(websocket, 4401, "Session revoked")
         return
     # A fresh, valid token supersedes any earlier revocation marker for this candidate.
     await sessions.clear_revoked(cid)
@@ -394,7 +405,7 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
     conn_id = uuid.uuid4().hex
     if not await sessions.register(cid, conn_id):
         await websocket.send_json({"type": "error", "code": "capacity", "message": "Server is at capacity, please retry shortly."})
-        await websocket.close(code=1013, reason="At capacity")
+        await _close(websocket, 1013, "At capacity")
         return
 
     await sess.send({
@@ -411,7 +422,7 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
             try:
                 msg = await asyncio.wait_for(websocket.receive(), timeout=IDLE_TIMEOUT)
             except asyncio.TimeoutError:
-                await websocket.close(code=4408, reason="Idle timeout")
+                await _close(websocket, 4408, "Idle timeout", sess)
                 break
             if msg.get("type") == "websocket.disconnect":
                 break
@@ -443,11 +454,11 @@ async def interview_websocket(websocket: WebSocket, candidate_id: str):
                 logger.warning(f"Session touch failed for {cid}; continuing")
                 owner = True
             if not owner and await sessions.was_revoked(cid):
-                await websocket.close(code=4401, reason="Session revoked")
+                await _close(websocket, 4401, "Session revoked", sess)
                 break
             if not owner:
                 await sess.send({"type": "session_replaced"})
-                await websocket.close(code=4409, reason="Session opened elsewhere")
+                await _close(websocket, 4409, "Session opened elsewhere", sess)
                 break
 
             if msg_type == "ping":

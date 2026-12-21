@@ -168,6 +168,7 @@ async def test_second_connection_takes_over_session(client, live_server):
         async with Session(live_server, cid, token) as new:
             await old.send(type="ping")
             assert (await old.recv())["type"] == "session_replaced"
+            assert (await old.recv())["code"] == 4409
             await new.send(type="ping")
             assert json.loads(await new.ws.recv())["type"] == "pong"
 

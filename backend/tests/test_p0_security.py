@@ -92,12 +92,14 @@ async def test_regenerated_invite_revokes_old_link_and_sessions(client, live_ser
     await ws.send(json.dumps({"type": "ping"}))
     with pytest.raises(websockets.ConnectionClosed) as exc:
         while True:
-            await ws.recv()
+            last = json.loads(await ws.recv())
+    assert last == {"type": "closing", "code": 4401, "reason": "Session revoked"}
     assert exc.value.rcvd.code == 4401
     assert (await client.get(f"/api/candidates/{cid}/conversation", headers=h_old)).status_code == 401
     assert (await client.post(f"/api/candidates/by-invite/{old_invite}/session")).status_code == 404
     async with websockets.connect(f"ws://{live_server}/ws/interview/{cid}") as ws2:
         await ws2.send(json.dumps({"type": "auth", "token": old_token}))
+        assert json.loads(await ws2.recv()) == {"type": "closing", "code": 4401, "reason": "Session revoked"}
         with pytest.raises(websockets.ConnectionClosed) as exc:
             await ws2.recv()
         assert exc.value.rcvd.code == 4401

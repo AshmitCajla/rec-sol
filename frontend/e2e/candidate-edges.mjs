@@ -173,6 +173,45 @@ try {
     check("no page errors when the camera is blocked", errors.length === 0, errors.join(" | ").slice(0, 160));
     await ctx.close();
   }
+
+  // 7. A proxy that drops WebSocket close frames (seen in production): the reason must still reach the candidate.
+  {
+    const lossy = async (inviteToken) => {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, permissions: ["camera", "microphone"] });
+      await ctx.routeWebSocket(/\/ws\/interview\//, (ws) => {
+        const server = ws.connectToServer();
+        ws.onMessage((m) => server.send(m));
+        server.onMessage((m) => ws.send(m));
+        // The real close code is lost; the browser only sees an unexplained disconnect a little later.
+        server.onClose(() => setTimeout(() => ws.close({ code: 1011 }).catch(() => {}), 2500));
+      });
+      const p = await ctx.newPage();
+      await p.goto(`${WEB}/interview/invite/${inviteToken}`);
+      await p.getByRole("button", { name: /continue|resume/i }).click();
+      await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent === "Begin" && !b.disabled), null, { timeout: 15000 });
+      return { p, ctx };
+    };
+    const c = await invite(iv, 7);
+    const a = await lossy(c.token);
+    await api(`/api/candidates/${c.id}/invite`, { method: "POST", token: tok });
+    await a.p.getByRole("button", { name: "Begin" }).click();
+    const told = await a.p.getByText(/no longer valid/i).first().waitFor({ timeout: 2000 }).then(() => true).catch(() => false);
+    check("a replaced invitation is explained at once, even without a close frame", told);
+    await shot(a.p, "edge-07-revoked");
+    await a.ctx.close();
+
+    const c2 = await invite(iv, 8);
+    const first = await lossy(c2.token);
+    const second = await lossy(c2.token);
+    await first.p.getByRole("button", { name: "Begin" }).click();
+    const replaced = first.p.getByRole("heading", { name: "Opened in another tab" });
+    await replaced.waitFor({ timeout: 5000 }).catch(() => {});
+    await first.p.waitForTimeout(3500);
+    check("the older tab keeps saying it was opened elsewhere", (await replaced.count()) === 1);
+    check("the newer tab stays connected", await second.p.getByRole("button", { name: "Begin" }).isEnabled());
+    await first.ctx.close();
+    await second.ctx.close();
+  }
 } finally {
   await browser.close();
 }
