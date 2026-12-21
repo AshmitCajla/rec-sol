@@ -10,7 +10,7 @@ cryptography==51.0.1
 bcrypt==5.1.0
 python-multipart==0.0.37
 httpx==0.28.1
-websockets==14.1
+websockets==15.0.1
 groq==0.15.0
 openai==1.58.1
 python-dotenv==1.2.4
